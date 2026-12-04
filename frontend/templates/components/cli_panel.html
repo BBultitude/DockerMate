@@ -1,0 +1,23 @@
+{#
+  Live "Docker CLI Equivalent" box, filled from POST /api/cli/preview (backend/cli.py).
+
+  Set these before including:
+    cli_op      operation name, e.g. 'image.pull'
+    cli_params  a JavaScript expression returning the params object, or null while there is nothing to show
+    cli_class   (optional) wrapper classes
+    cli_title   (optional) heading, default 'Docker CLI Equivalent'
+
+  {% with cli_op='image.pull', cli_params="showPullModal && repo ? { image: repo } : null" %}
+      {% include 'components/cli_panel.html' %}
+  {% endwith %}
+#}
+<div x-data="cliPanel('{{ cli_op }}', () => {{ cli_params }})" x-effect="refresh()"
+     class="{{ cli_class|default('border-t border-slate-700 pt-4 mb-4') }}">
+    <div class="flex items-center justify-between mb-2">
+        <p class="text-sm text-slate-400">{{ cli_title|default('Docker CLI Equivalent') }}</p>
+        <button type="button" x-show="text" @click="$store.cli.copy(text, '{{ cli_op }}')"
+                class="text-xs text-blue-400 hover:text-blue-300">Copy</button>
+    </div>
+    <pre class="bg-slate-900 rounded p-3 text-xs text-green-400 font-mono whitespace-pre-wrap break-all"
+         x-text="text || '…'"></pre>
+</div>

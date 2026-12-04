@@ -188,6 +188,7 @@
                            class="w-full px-3 py-2 bg-slate-900 border border-slate-600 rounded text-white">
                 </div>
 
+{% with cli_op='image.pull', cli_params="showPullModal && pullForm.repository.trim() ? { image: pullForm.repository.trim() + ':' + (pullForm.tag.trim() || 'latest') } : null", cli_class='mb-4' %}{% include 'components/cli_panel.html' %}{% endwith %}
                 <div x-show="pullForm.error" class="mb-4 p-3 bg-red-900/20 border border-red-700 rounded text-red-300 text-sm">
                     <span x-text="pullForm.error"></span>
                 </div>
@@ -240,6 +241,7 @@
                            class="w-full px-3 py-2 bg-slate-900 border border-slate-600 rounded text-white">
                 </div>
 
+{% with cli_op='image.tag', cli_params="showTagModalState && tagForm.repository.trim() && tagForm.tag.trim() ? { image: tagForm.sourceImage, repository: tagForm.repository.trim(), tag: tagForm.tag.trim() } : null", cli_class='mb-4' %}{% include 'components/cli_panel.html' %}{% endwith %}
                 <div x-show="tagForm.error" class="mb-4 p-3 bg-red-900/20 border border-red-700 rounded text-red-300 text-sm">
                     <span x-text="tagForm.error"></span>
                 </div>
@@ -281,7 +283,8 @@
                 </label>
             </div>
 
-            <div x-show="deleteModal.error" class="mb-4 p-3 bg-red-900/20 border border-red-700 rounded text-red-300 text-sm">
+{% with cli_op='image.remove', cli_params="deleteModal.show ? { image: deleteModal.imageName.startsWith('<none>') ? deleteModal.imageId : deleteModal.imageName, force: deleteModal.force } : null", cli_class='mb-4' %}{% include 'components/cli_panel.html' %}{% endwith %}
+                <div x-show="deleteModal.error" class="mb-4 p-3 bg-red-900/20 border border-red-700 rounded text-red-300 text-sm">
                 <span x-text="deleteModal.error"></span>
             </div>
 
@@ -450,6 +453,7 @@ function imagesComponent() {
                 const data = await response.json();
                 if (data.success) {
                     this.showToast('Image pulled successfully', 'success');
+                    Alpine.store('cli').record('image.pull', { image: `${this.pullForm.repository.trim()}:${this.pullForm.tag.trim() || 'latest'}` });
                     this.showPullModal = false;
                     this.pullForm.repository = '';
                     this.pullForm.tag = 'latest';
@@ -493,6 +497,7 @@ function imagesComponent() {
                 const data = await response.json();
                 if (data.success) {
                     this.showToast('Image tagged successfully', 'success');
+                    Alpine.store('cli').record('image.tag', { image: this.tagForm.sourceImage, repository: this.tagForm.repository.trim(), tag: this.tagForm.tag.trim() });
                     this.showTagModalState = false;
                     await this.loadImages();
                 } else {
@@ -533,6 +538,7 @@ function imagesComponent() {
                 const data = await response.json();
                 if (data.success) {
                     this.showToast('Image deleted successfully', 'success');
+                    Alpine.store('cli').record('image.remove', { image: this.deleteModal.imageName.startsWith('<none>') ? this.deleteModal.imageId : this.deleteModal.imageName, force: this.deleteModal.force });
                     this.deleteModal.show = false;
                     await this.loadImages();
                 } else {

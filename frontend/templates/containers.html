@@ -44,18 +44,7 @@
                 </span>
             </p>
 
-            <!-- CLI Equivalent -->
-            <div class="border-t border-slate-700 pt-4 mb-4">
-                <p class="block text-sm text-slate-400 mb-2">Docker CLI Equivalent</p>
-                <div class="bg-slate-900 rounded p-3">
-                    <code class="text-xs text-green-400 font-mono break-all">
-                        docker rm<span x-show="deleteModal.isRunning"> -f</span> <span x-text="deleteModal.containerName"></span>
-                    </code>
-                </div>
-                <p class="text-xs text-slate-500 mt-2" x-show="deleteModal.isRunning">
-                    <strong>-f</strong> flag forces removal of running containers
-                </p>
-            </div>
+            {% with cli_op='container.delete', cli_params="deleteModal.show && deleteModal.containerName ? { name: deleteModal.containerName, force: true } : null", cli_class='border-t border-slate-700 pt-4 mb-4' %}{% include 'components/cli_panel.html' %}{% endwith %}
 
             <div class="flex justify-end space-x-3">
                 <button @click="closeDeleteModal()"
@@ -90,36 +79,7 @@
 
             <div x-show="retagModal.error" class="text-red-400 text-sm mb-2" x-text="retagModal.error"></div>
 
-            <!-- CLI Equivalent -->
-            <div class="border-t border-slate-700 pt-4 mt-4 mb-4">
-                <p class="block text-sm text-slate-400 mb-2">Docker CLI Equivalent</p>
-                <div class="space-y-2">
-                    <div class="bg-slate-900 rounded p-3">
-                        <p class="text-xs text-slate-500 mb-1">1. Pull new image:</p>
-                        <code class="text-xs text-green-400 font-mono break-all" x-show="retagModal.newTag">
-                            docker pull <span x-text="retagModal.currentImage?.split(':')[0]"></span>:<span x-text="retagModal.newTag"></span>
-                        </code>
-                        <code class="text-xs text-slate-500 font-mono" x-show="!retagModal.newTag">
-                            docker pull [image]:[new-tag]
-                        </code>
-                    </div>
-                    <div class="bg-slate-900 rounded p-3">
-                        <p class="text-xs text-slate-500 mb-1">2. Stop and remove container:</p>
-                        <code class="text-xs text-green-400 font-mono break-all">
-                            docker stop <span x-text="retagModal.container?.name"></span> && docker rm <span x-text="retagModal.container?.name"></span>
-                        </code>
-                    </div>
-                    <div class="bg-slate-900 rounded p-3">
-                        <p class="text-xs text-slate-500 mb-1">3. Recreate with new image:</p>
-                        <code class="text-xs text-green-400 font-mono break-all">
-                            docker run -d --name <span x-text="retagModal.container?.name"></span> [options] <span x-text="retagModal.currentImage?.split(':')[0]"></span>:<span x-text="retagModal.newTag || '[new-tag]'"></span>
-                        </code>
-                    </div>
-                </div>
-                <p class="text-xs text-slate-500 mt-2">
-                    <strong>Note:</strong> DockerMate preserves all container settings (ports, volumes, env vars) automatically.
-                </p>
-            </div>
+            {% with cli_op='container.retag', cli_params="retagModal.show && retagModal.container && retagModal.newTag ? { name: retagModal.container.name, image: retagModal.currentImage, tag: retagModal.newTag.trim() } : null", cli_class='border-t border-slate-700 pt-4 mt-4 mb-4' %}{% include 'components/cli_panel.html' %}{% endwith %}
 
             <div class="flex justify-end space-x-3 mt-4">
                 <button @click="retagModal.show = false"
@@ -479,16 +439,7 @@
                     </div>
                 </div>
                 
-                <!-- CLI Command Equivalent -->
-                <div>
-                    <p class="text-slate-400 text-sm">Docker CLI Equivalent</p>
-                    <div class="mt-1 bg-slate-900 rounded p-3 overflow-x-auto">
-                        <pre class="text-green-400 font-mono text-xs whitespace-pre-wrap" x-text="generateDockerCommand(detailsModal.container)"></pre>
-                    </div>
-                    <p class="text-slate-500 text-xs mt-1">
-                        💡 Educational: This is the equivalent CLI command to recreate this container
-                    </p>
-                </div>
+                {% with cli_op='container.show_run', cli_params="detailsModal.show && detailsModal.container ? { name: detailsModal.container.name } : null", cli_class='' %}{% include 'components/cli_panel.html' %}{% endwith %}
             </div>
         </div>
     </div>
@@ -565,14 +516,7 @@
                            class="w-full px-3 py-2 bg-slate-800 border border-slate-600 rounded text-white text-sm placeholder-slate-500">
                 </div>
 
-                <!-- Docker CLI Command -->
-                <div class="bg-slate-950 rounded p-2">
-                    <div class="flex items-center justify-between mb-1">
-                        <span class="text-xs text-slate-500">Docker CLI Equivalent:</span>
-                        <button @click="copyCliCommand()" class="text-xs text-blue-400 hover:text-blue-300">Copy</button>
-                    </div>
-                    <code class="text-xs text-green-400 font-mono" x-text="logsModal.cliCommand"></code>
-                </div>
+                {% with cli_op='container.logs', cli_params="logsModal.show ? { name: logsModal.containerName, tail: logsModal.tail, timestamps: logsModal.timestamps === 'true' } : null", cli_class='bg-slate-950 rounded p-2' %}{% include 'components/cli_panel.html' %}{% endwith %}
             </div>
 
             <!-- Logs Display -->
@@ -927,6 +871,9 @@
                     </div>
                 </div>
                 
+                <!-- Live command: what the form is about to do -->
+                {% with cli_op='container.create', cli_params="createModal.show && createModal.formData.name.trim() && createModal.formData.image.trim() ? buildCreateRequest() : null", cli_class='pt-2' %}{% include 'components/cli_panel.html' %}{% endwith %}
+
                 <!-- Form Actions -->
                 <div class="flex justify-end space-x-3 pt-4 border-t border-slate-700">
                     <button type="button" 
@@ -1462,7 +1409,6 @@ function containersComponent() {
             lineCount: 0,
             matchCount: 0,
             truncated: false,
-            cliCommand: '',
             lastUpdated: null
         },
 
@@ -1771,6 +1717,7 @@ function containersComponent() {
 
                 if (data.success) {
                     this.showToast(`Container ${action} successful`, 'success');
+                    Alpine.store('cli').record(`container.${action}`, { name: containerId });
                     await this.loadContainers();
                 } else {
                     this.showToast(`Failed to ${action} container: ${data.message || 'Unknown error'}`, 'error');
@@ -1941,6 +1888,7 @@ function containersComponent() {
          */
         async confirmDelete() {
             this.deleteModal.loading = true;
+            const deletedName = this.deleteModal.containerName;
             
             try {
                 const response = await fetch(`/api/containers/${this.deleteModal.containerId}?force=true`, {
@@ -1951,6 +1899,7 @@ function containersComponent() {
                 
                 if (data.success) {
                     this.showToast('Container deleted successfully', 'success');
+                    Alpine.store('cli').record('container.delete', { name: deletedName, force: true });
                     this.closeDeleteModal();
                     await this.loadContainers();
                 } else {
@@ -2214,6 +2163,53 @@ function containersComponent() {
         },
 
         /**
+         * Turn the create form into the API request body (also feeds the live CLI preview)
+         */
+        buildCreateRequest() {
+            const requestData = {
+                name: this.createModal.formData.name.trim(),
+                image: this.createModal.formData.image.trim(),
+                environment: this.createModal.formData.environment,
+                restart_policy: this.createModal.formData.restart_policy,
+                auto_start: this.createModal.formData.auto_start,
+                pull_if_missing: this.createModal.formData.pull_if_missing
+            };
+
+            // FEAT-021: Add command override if specified
+            if (this.createModal.formData.command && this.createModal.formData.command.trim()) {
+                requestData.command = this.createModal.formData.command.trim();
+            }
+
+            // Network selection
+            if (this.createModal.formData.network) {
+                requestData.network = this.createModal.formData.network;
+            }
+
+            // Transform ports, volumes, env vars arrays to API format
+            const ports = this.buildPortsPayload(this.createModal.formData.ports);
+            if (ports) requestData.ports = ports;
+
+            const volumes = this.buildVolumesPayload(this.createModal.formData.volumes);
+            if (volumes) requestData.volumes = volumes;
+
+            const envVars = this.buildEnvVarsPayload(this.createModal.formData.env_vars);
+            if (envVars) requestData.env_vars = envVars;
+            
+            // Add resource limits if specified
+            if (this.createModal.formData.cpu_limit) {
+                requestData.cpu_limit = Number.parseFloat(this.createModal.formData.cpu_limit);
+            }
+
+            if (this.createModal.formData.memory_limit) {
+                // Convert MB to bytes for API (backend expects bytes per API spec)
+                // User enters MB in form → API receives bytes → Docker receives bytes
+                const MB_TO_BYTES = 1024 * 1024;
+                requestData.memory_limit = Number.parseInt(this.createModal.formData.memory_limit) * MB_TO_BYTES;
+            }
+            return requestData;
+        },
+
+        /**
          * Task 7: Submit create form
          * Educational: Equivalent to `docker run` with all specified options
          */
@@ -2231,47 +2227,7 @@ function containersComponent() {
             this.createModal.loading = true;
             
             try {
-                // Transform form data to API format
-                const requestData = {
-                    name: this.createModal.formData.name.trim(),
-                    image: this.createModal.formData.image.trim(),
-                    environment: this.createModal.formData.environment,
-                    restart_policy: this.createModal.formData.restart_policy,
-                    auto_start: this.createModal.formData.auto_start,
-                    pull_if_missing: this.createModal.formData.pull_if_missing
-                };
-
-                // FEAT-021: Add command override if specified
-                if (this.createModal.formData.command && this.createModal.formData.command.trim()) {
-                    requestData.command = this.createModal.formData.command.trim();
-                }
-
-                // Network selection
-                if (this.createModal.formData.network) {
-                    requestData.network = this.createModal.formData.network;
-                }
-
-                // Transform ports, volumes, env vars arrays to API format
-                const ports = this.buildPortsPayload(this.createModal.formData.ports);
-                if (ports) requestData.ports = ports;
-
-                const volumes = this.buildVolumesPayload(this.createModal.formData.volumes);
-                if (volumes) requestData.volumes = volumes;
-
-                const envVars = this.buildEnvVarsPayload(this.createModal.formData.env_vars);
-                if (envVars) requestData.env_vars = envVars;
-                
-                // Add resource limits if specified
-                if (this.createModal.formData.cpu_limit) {
-                    requestData.cpu_limit = Number.parseFloat(this.createModal.formData.cpu_limit);
-                }
-
-                if (this.createModal.formData.memory_limit) {
-                    // Convert MB to bytes for API (backend expects bytes per API spec)
-                    // User enters MB in form → API receives bytes → Docker receives bytes
-                    const MB_TO_BYTES = 1024 * 1024;
-                    requestData.memory_limit = Number.parseInt(this.createModal.formData.memory_limit) * MB_TO_BYTES;
-                }
+                const requestData = this.buildCreateRequest();
                 
                 // Make API request
                 const response = await fetch('/api/containers', {
@@ -2296,6 +2252,7 @@ function containersComponent() {
                 if (data.success) {
                     const containerName = this.createModal.formData.name;
                     this.showToast(`Container "${containerName}" created successfully`, 'success');
+                    Alpine.store('cli').record('container.create', requestData);
                     this.closeCreateModal();
                     await this.loadContainers();
                     
@@ -2318,70 +2275,6 @@ function containersComponent() {
             }
         },
         
-        /**
-         * Generate Docker CLI command equivalent
-         * Educational: Shows how the container can be recreated via CLI
-         */
-        generateDockerCommand(container) {
-            if (!container) return '';
-            
-            let cmd = 'docker run -d';
-            
-            // Add name
-            cmd += ` \\\n  --name ${container.name}`;
-            
-            // Add restart policy
-            if (container.restart_policy) {
-                cmd += ` \\\n  --restart ${container.restart_policy}`;
-            }
-            
-            // Add ports
-            if (container.ports && container.ports.length > 0) {
-                container.ports.forEach(port => {
-                    // Format: host:container/protocol
-                    const portStr = `${port.host}:${port.container}/${port.protocol || 'tcp'}`;
-                    cmd += ` \\\n  -p ${portStr}`;
-                });
-            }
-
-            // Add CPU limit
-            if (container.cpu_limit) {
-                cmd += ` \\\n  --cpus="${container.cpu_limit}"`;
-            }
-
-            // Add memory limit
-            if (container.memory_limit) {
-                const memoryMB = Math.round(container.memory_limit / (1024 * 1024));
-                cmd += ` \\\n  --memory="${memoryMB}m"`;
-            }
-
-            // Add environment variables
-            if (container.env_vars && container.env_vars.length > 0) {
-                container.env_vars.forEach(env => {
-                    cmd += ` \\\n  -e "${env}"`;
-                });
-            }
-
-            // Add volumes
-            if (container.volumes && container.volumes.length > 0) {
-                container.volumes.forEach(volume => {
-                    cmd += ` \\\n  -v ${volume.source}:${volume.destination}:${volume.mode}`;
-                });
-            }
-
-            // Add labels
-            if (container.labels) {
-                Object.entries(container.labels).forEach(([key, value]) => {
-                    cmd += ` \\\n  --label ${key}=${value}`;
-                });
-            }
-
-            // Add image
-            cmd += ` \\\n  ${container.image_name}`;
-
-            return cmd;
-        },
-
         /**
          * Open logs viewer modal
          */
@@ -2432,7 +2325,6 @@ function containersComponent() {
                     this.logsModal.filteredLogs = data.data.logs;
                     this.logsModal.lineCount = data.data.line_count;
                     this.logsModal.truncated = data.data.truncated;
-                    this.logsModal.cliCommand = data.data.cli_command;
                     this.logsModal.lastUpdated = new Date().toLocaleTimeString();
                     this.filterLogs(); // Apply search filter if any
                 } else {
@@ -2507,19 +2399,6 @@ function containersComponent() {
         },
 
         /**
-         * Copy CLI command to clipboard
-         */
-        async copyCliCommand() {
-            try {
-                await navigator.clipboard.writeText(this.logsModal.cliCommand);
-                this.showToast('CLI command copied to clipboard', 'success');
-            } catch (error) {
-                console.error('copyCliCommand:', error);
-                this.showToast('Failed to copy to clipboard', 'error');
-            }
-        },
-
-        /**
          * Format date for display
          */
         formatDate(dateString) {
@@ -2558,6 +2437,13 @@ function containersComponent() {
          * Sprint 3: Update a container's image to the latest version
          */
         async updateContainer(containerName) {
+            // Shows the docker commands first and asks before running (destructive)
+            await Alpine.store('cli').run('container.update', { name: containerName },
+                () => this.runUpdateContainer(containerName),
+                { title: `Update ${containerName} to the latest image` });
+        },
+
+        async runUpdateContainer(containerName) {
             this.actionLoading[containerName] = true;
             try {
                 const response = await fetch(`/api/containers/${containerName}/update`, {
@@ -2569,20 +2455,38 @@ function containersComponent() {
                     this.showToast(`Container "${containerName}" updated successfully`, 'success');
                     await this.loadContainers();
                     await this.loadImagesUpdateMap();
-                } else {
-                    this.showToast(`Update failed: ${data.error || 'Unknown error'}`, 'error');
+                    return true;
                 }
+                this.showToast(`Update failed: ${data.error || 'Unknown error'}`, 'error');
             } catch (error) {
                 this.showToast(`Update failed: ${error.message}`, 'error');
             } finally {
                 this.actionLoading[containerName] = false;
             }
+            return false;
         },
 
         /**
          * Sprint 3: Rollback a container to its previous image
          */
         async rollbackContainer(containerName) {
+            // The target image comes from the container's update history
+            // (same row the server picks: a success that actually changed the image)
+            let target = null;
+            try {
+                const r = await fetch(`/api/containers/${containerName}/history`);
+                const d = r.ok ? await r.json() : null;
+                target = (d?.data || []).find(h => h.status === 'success' && (h.old_image_id || h.old_image !== h.new_image)) || null;
+            } catch (e) { console.error('rollback history:', e); }
+            const params = target
+                ? { name: containerName, image: target.old_image, image_id: target.old_image_id || undefined }
+                : { name: containerName };
+            await Alpine.store('cli').run(target ? 'container.rollback' : 'container.recreate', params,
+                () => this.runRollbackContainer(containerName),
+                { title: `Roll back ${containerName} to its previous image` });
+        },
+
+        async runRollbackContainer(containerName) {
             this.actionLoading[containerName] = true;
             try {
                 const response = await fetch(`/api/containers/${containerName}/rollback`, {
@@ -2594,14 +2498,15 @@ function containersComponent() {
                     this.showToast(`Container "${containerName}" rolled back to ${data.data?.rolled_back_to || 'previous image'}`, 'success');
                     await this.loadContainers();
                     await this.loadImagesUpdateMap();
-                } else {
-                    this.showToast(`Rollback failed: ${data.error || 'Unknown error'}`, 'error');
+                    return true;
                 }
+                this.showToast(`Rollback failed: ${data.error || 'Unknown error'}`, 'error');
             } catch (error) {
                 this.showToast(`Rollback failed: ${error.message}`, 'error');
             } finally {
                 this.actionLoading[containerName] = false;
             }
+            return false;
         },
 
         /**
@@ -2664,6 +2569,7 @@ function containersComponent() {
                 if (data.success) {
                     this.retagModal.show = false;
                     this.showToast(`Container "${this.retagModal.container.name}" retagged to ${data.data?.new_image || tag}`, 'success');
+                    Alpine.store('cli').record('container.retag', { name: this.retagModal.container.name, image: this.retagModal.currentImage, tag });
                     await this.loadContainers();
                     await this.loadImagesUpdateMap();
                 } else {
@@ -2794,6 +2700,7 @@ function containersComponent() {
                         `Container "${this.reconfigureModal.container.name}" reconfigured: ${changes.join(', ')}`,
                         'success'
                     );
+                    Alpine.store('cli').record('container.recreate', { name: this.reconfigureModal.container.name });
                     await this.loadContainers();
                 } else {
                     this.reconfigureModal.error = data.error || 'Reconfiguration failed';

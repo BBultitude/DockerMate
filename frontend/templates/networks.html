@@ -161,11 +161,8 @@
                             <p class="text-slate-300 text-sm">Bridge: The default isolated network. Containers get a private IP on a shared bridge; external access requires port mapping (-p).</p>
                         </div>
 
-                        <!-- CLI equivalent command (managed / non-default networks only) -->
-                        <div x-show="selectedNetwork && selectedNetwork.docker_cli_create" class="bg-slate-700 rounded p-3">
-                            <p class="text-slate-500 text-xs mb-1">Equivalent CLI command</p>
-                            <p class="text-green-300 text-sm font-mono break-all" x-text="selectedNetwork ? selectedNetwork.docker_cli_create : ''"></p>
-                        </div>
+                        <!-- How this network could be created from the command line (non-default networks only) -->
+                        {% with cli_op='network.create', cli_params="selectedNetwork && selectedNetwork.docker_cli_create ? { name: selectedNetwork.name, driver: selectedNetwork.driver, subnet: selectedNetwork.subnet, gateway: selectedNetwork.gateway } : null", cli_class='bg-slate-700 rounded p-3 mb-4' %}{% include 'components/cli_panel.html' %}{% endwith %}
 
                         <!-- IP Utilisation bar (only when ipAllocations loaded for this network) -->
                         <div x-show="ipAllocations && ipAllocations.network_id === network.network_id">
@@ -432,6 +429,8 @@
                     </div>
                 </div>
 
+                {% with cli_op='network.create', cli_params="showCreateModal && createForm.name.trim() ? { name: createForm.name.trim(), driver: createForm.driver, subnet: createForm.subnet, gateway: createForm.gateway } : null", cli_class='mt-4' %}{% include 'components/cli_panel.html' %}{% endwith %}
+
                 <!-- Modal footer -->
                 <div class="flex justify-end gap-3 mt-6">
                     <button @click="showCreateModal = false"
@@ -462,6 +461,7 @@
                     ⚠ This network has <span x-text="networkToDelete ? networkToDelete.container_count : 0"></span> container(s) attached.
                     Disconnect them first.
                 </p>
+                {% with cli_op='network.remove', cli_params="networkToDelete ? { name: networkToDelete.name } : null", cli_class='mb-4' %}{% include 'components/cli_panel.html' %}{% endwith %}
                 <div class="flex justify-end gap-3">
                     <button @click="networkToDelete = null"
                             class="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-300 rounded transition">
@@ -949,6 +949,7 @@ function networksComponent() {
                 const data = await res.json();
                 if (data.success) {
                     this.showToast(`Network '${data.name}' created`, 'success');
+                    Alpine.store('cli').record('network.create', { name: data.name, driver: this.createForm.driver, subnet: this.createForm.subnet, gateway: this.createForm.gateway });
                     this.showCreateModal = false;
                     this.createForm = { name: '', driver: 'bridge', subnet: '', gateway: '', purpose: '', subnetSize: '', networkBase: '' };
                     this.subnetValidation = null;
@@ -982,6 +983,7 @@ function networksComponent() {
                 const data = await res.json();
                 if (data.success) {
                     this.showToast(`Network '${name}' deleted`, 'success');
+                    Alpine.store('cli').record('network.remove', { name });
                     // Clear selection if it was the deleted network
                     if (this.selectedNetwork && this.selectedNetwork.network_id === id) {
                         this.selectedNetwork = null;
@@ -1066,6 +1068,7 @@ function networksComponent() {
                 const data = await res.json();
                 if (data.success) {
                     this.showToast(`Connected '${data.container_name}'`, 'success');
+                    Alpine.store('cli').record('network.connect', { name: this.showConnectModal.name, container: data.container_name });
                     this.showConnectModal = null;
                     // Refresh detail panel so the new container appears
                     if (this.selectedNetwork) {
@@ -1090,6 +1093,7 @@ function networksComponent() {
                 const data = await res.json();
                 if (data.success) {
                     this.showToast(`Disconnected '${data.container_name}'`, 'success');
+                    Alpine.store('cli').record('network.disconnect', { name: this.selectedNetwork?.name, container: data.container_name });
                     // Refresh detail panel
                     if (this.selectedNetwork) {
                         const detailRes = await fetch('/api/networks/' + this.selectedNetwork.network_id);

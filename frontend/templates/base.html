@@ -53,6 +53,118 @@
             };
         })();
     </script>
+
+    <!-- CLI spine: every action shows the docker command it is equivalent to (backend/cli.py) -->
+    <script>
+        document.addEventListener('alpine:init', () => {
+            const MODES = ['short', 'full', 'script'];
+            let saved = null;
+            try { saved = localStorage.getItem('dockermate.cliMode'); } catch (e) { /* private mode */ }
+
+            Alpine.store('cli', {
+                mode: MODES.includes(saved) ? saved : 'full',
+                log: [],          // newest first, max 20: {id, time, op, commands}
+                open: false,
+                pending: null,    // confirm dialog: {op, commands, protectName, title, resolve}
+                typed: '',
+                copied: null,
+
+                setMode(mode) {
+                    this.mode = mode;
+                    try { localStorage.setItem('dockermate.cliMode', mode); } catch (e) { /* ignore */ }
+                },
+
+                // The commands for an action, or null if the preview is unavailable
+                async preview(op, params = {}) {
+                    try {
+                        const r = await fetch('/api/cli/preview', {
+                            method: 'POST',
+                            headers: getCSRFHeaders({ 'Content-Type': 'application/json' }),
+                            body: JSON.stringify({ op, params, mode: this.mode })
+                        });
+                        const data = await r.json();
+                        return r.ok && data.success ? data : null;
+                    } catch (e) {
+                        console.error('cli.preview:', e);
+                        return null;
+                    }
+                },
+
+                // Add the commands for a finished action to the command strip
+                async record(op, params = {}) {
+                    const p = await this.preview(op, params);
+                    if (!p) return;
+                    this.log.unshift({ id: Date.now() + Math.random(), time: new Date().toLocaleTimeString(), op, commands: p.commands });
+                    this.log.length = Math.min(this.log.length, 20);
+                },
+
+                /**
+                 * Run an action with its command shown.
+                 *   destructive ops (or opts.confirm / opts.protectName) ask first, showing the command;
+                 *   the command is logged afterwards unless action() throws or returns false.
+                 * opts: { confirm: bool, protectName: 'name to type', title: 'text' }
+                 */
+                async run(op, params, action, opts = {}) {
+                    const p = await this.preview(op, params);
+                    if (opts.confirm || opts.protectName || (p && p.destructive)) {
+                        const ok = await this.ask({ op, commands: p ? p.commands : [], protectName: opts.protectName, title: opts.title });
+                        if (!ok) return { cancelled: true };
+                    }
+                    const result = await action();
+                    if (result !== false) this.record(op, params);
+                    return result;
+                },
+
+                ask(dialog) {
+                    this.typed = '';
+                    return new Promise(resolve => { this.pending = { ...dialog, resolve }; });
+                },
+                answer(ok) {
+                    const p = this.pending;
+                    this.pending = null;
+                    if (p) p.resolve(ok);
+                },
+                get canConfirm() {
+                    return !this.pending?.protectName || this.typed === this.pending.protectName;
+                },
+
+                async copy(text, id) {
+                    try {
+                        await navigator.clipboard.writeText(text);
+                    } catch (e) {
+                        const ta = document.createElement('textarea');
+                        ta.value = text;
+                        document.body.appendChild(ta);
+                        ta.select();
+                        document.execCommand('copy');
+                        ta.remove();
+                    }
+                    this.copied = id;
+                    setTimeout(() => { if (this.copied === id) this.copied = null; }, 1500);
+                }
+            });
+
+            // A live "Docker CLI Equivalent" box. Usage:
+            //   <div x-data="cliPanel('container.delete', () => ({ name: x }))" x-effect="refresh()"> ... x-text="text"
+            // getParams returns null while there is nothing to show yet.
+            Alpine.data('cliPanel', (op, getParams) => ({
+                text: '',
+                _timer: null,
+                _seq: 0,
+                refresh() {
+                    const params = getParams();      // read reactive state first so x-effect re-runs on change
+                    void Alpine.store('cli').mode;   // ...and when the Short/Full/Script switch changes
+                    clearTimeout(this._timer);
+                    if (!params) { this.text = ''; return; }
+                    const seq = ++this._seq;
+                    this._timer = setTimeout(async () => {
+                        const p = await Alpine.store('cli').preview(op, params);
+                        if (seq === this._seq) this.text = p ? p.commands.join('\n') : '(command preview unavailable)';
+                    }, 200);
+                }
+            }));
+        });
+    </script>
     
     <style>
         /* Alpine.js x-cloak - hide elements until Alpine initializes (UI-011 fix) */
@@ -75,8 +187,68 @@
     
     {% block extra_head %}{% endblock %}
 </head>
-<body class="bg-slate-900 text-slate-100 min-h-screen">
+<body class="bg-slate-900 text-slate-100 min-h-screen pb-14">
     {% block content %}{% endblock %}
+
+    <!-- Command strip: the docker commands equivalent to what you just did -->
+    <div x-data x-cloak x-show="$store.cli.log.length > 0"
+         class="fixed bottom-0 inset-x-0 z-40 bg-slate-800 border-t border-slate-700 shadow-lg">
+        <div class="max-w-7xl mx-auto px-4 py-2 flex items-center gap-3 text-sm">
+            <button @click="$store.cli.open = !$store.cli.open" class="text-slate-300 hover:text-white font-medium whitespace-nowrap">
+                <span x-text="$store.cli.open ? '▼' : '▲'"></span> 💻 Commands
+                <span class="text-slate-500" x-text="'(' + $store.cli.log.length + ')'"></span>
+            </button>
+            <code x-show="!$store.cli.open" class="flex-1 truncate text-green-400 font-mono"
+                  x-text="$store.cli.log[0] ? $store.cli.log[0].commands[0].split('\n')[0] : ''"></code>
+            <div class="flex-1" x-show="$store.cli.open"></div>
+            <div class="flex items-center gap-1" role="group" aria-label="Command detail">
+                <template x-for="m in ['short', 'full', 'script']" :key="m">
+                    <button @click="$store.cli.setMode(m)"
+                            :class="$store.cli.mode === m ? 'bg-blue-600 text-white' : 'bg-slate-700 text-slate-300 hover:bg-slate-600'"
+                            class="px-2 py-1 rounded text-xs capitalize" x-text="m"></button>
+                </template>
+            </div>
+            <button x-show="$store.cli.open" @click="$store.cli.log = []; $store.cli.open = false"
+                    class="text-slate-400 hover:text-white text-xs">Clear</button>
+        </div>
+        <div x-show="$store.cli.open" class="max-w-7xl mx-auto px-4 pb-3 max-h-64 overflow-y-auto space-y-3">
+            <template x-for="entry in $store.cli.log" :key="entry.id">
+                <div class="bg-slate-900 border border-slate-700 rounded p-3">
+                    <div class="flex items-center justify-between mb-1 text-xs text-slate-400">
+                        <span><span x-text="entry.time"></span> · <span x-text="entry.op"></span></span>
+                        <button @click="$store.cli.copy(entry.commands.join('\n'), entry.id)"
+                                class="text-blue-400 hover:text-blue-300"
+                                x-text="$store.cli.copied === entry.id ? 'Copied' : 'Copy'"></button>
+                    </div>
+                    <pre class="text-green-400 text-xs font-mono whitespace-pre-wrap break-all" x-text="entry.commands.join('\n')"></pre>
+                </div>
+            </template>
+        </div>
+    </div>
+
+    <!-- Confirm dialog for destructive actions: shows the command before anything runs -->
+    <div x-data x-cloak x-show="$store.cli.pending" @keydown.escape.window="$store.cli.answer(false)"
+         class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4">
+        <div class="bg-slate-800 border border-slate-600 rounded-lg shadow-xl w-full max-w-2xl p-6" role="dialog" aria-modal="true">
+            <h3 class="text-lg font-semibold text-white mb-1"
+                x-text="$store.cli.pending?.title || 'Confirm: ' + $store.cli.pending?.op"></h3>
+            <p class="text-sm text-slate-400 mb-3">This is the same thing as running:</p>
+            <pre class="bg-slate-900 border border-slate-700 rounded p-3 text-green-400 text-xs font-mono whitespace-pre-wrap break-all max-h-64 overflow-y-auto"
+                 x-text="($store.cli.pending?.commands || []).join('\n') || '(command preview unavailable)'"></pre>
+            <div x-show="$store.cli.pending?.protectName" class="mt-4">
+                <label for="cli-confirm-name" class="block text-sm text-amber-300 mb-1">
+                    Protected container. Type <strong x-text="$store.cli.pending?.protectName"></strong> to continue:
+                </label>
+                <input id="cli-confirm-name" type="text" x-model="$store.cli.typed" autocomplete="off"
+                       class="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded text-white">
+            </div>
+            <div class="mt-5 flex justify-end gap-3">
+                <button @click="$store.cli.answer(false)" class="px-4 py-2 rounded bg-slate-700 hover:bg-slate-600 text-slate-200">Cancel</button>
+                <button @click="$store.cli.answer(true)" :disabled="!$store.cli.canConfirm"
+                        class="px-4 py-2 rounded bg-red-600 hover:bg-red-500 text-white disabled:opacity-40 disabled:cursor-not-allowed">Run it</button>
+            </div>
+        </div>
+    </div>
     
     {% block extra_scripts %}{% endblock %}
 </body>

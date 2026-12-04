@@ -281,6 +281,12 @@ def _stack(action: str):
     return build
 
 
+def _volume_create(p):
+    _need(p, 'name')
+    driver = ['--driver', p['driver']] if p.get('driver') and p['driver'] != 'local' else []
+    return [_simple('docker', 'volume', 'create', *driver, p['name'])]
+
+
 def _volume_backup(p):
     _need(p, 'name', 'dir', 'file')
     return [['docker run --rm', f"-v {_q(p['name'] + ':/data:ro')}", f"-v {_q(p['dir'] + ':/backup')}",
@@ -357,8 +363,8 @@ OPS: Dict[str, Callable[[Dict[str, Any]], List[List[str]]]] = {
     'network.remove': _one('docker', 'network', 'rm'),
     'network.connect': _network_connect,
     'network.disconnect': _network_disconnect,
-    'volume.create': _one('docker', 'volume', 'create'),
-    'volume.remove': _one('docker', 'volume', 'rm'),
+    'volume.create': _volume_create,
+    'volume.remove': _one('docker', 'volume', 'rm', flags=lambda p: ['-f'] if p.get('force') else []),
     'volume.prune': _volume_prune,
     'volume.backup': _volume_backup,
     'volume.restore': _volume_restore,

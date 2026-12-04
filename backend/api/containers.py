@@ -1317,23 +1317,6 @@ def _build_log_kwargs(tail_int: Optional[int], timestamps: bool, since, until,
     return kwargs
 
 
-def _build_log_cli_command(container_name: str, tail: str, tail_int: Optional[int],
-                            timestamps: bool, since, until) -> str:
-    """Build the docker logs CLI command string equivalent."""
-    cmd = "docker logs"
-    if timestamps:
-        cmd += " --timestamps"
-    if tail_int:
-        cmd += f" --tail {tail_int}"
-    elif tail == 'all':
-        cmd += " --tail all"
-    if since:
-        cmd += f" --since {since}"
-    if until:
-        cmd += f" --until {until}"
-    return cmd + f" {container_name}"
-
-
 @containers_bp.route('/<container_id>/logs', methods=['GET'])
 def get_container_logs(container_id: str):
     """
@@ -1375,8 +1358,7 @@ def get_container_logs(container_id: str):
                 "container_id": container.id,
                 "container_name": container.name,
                 "line_count": line_count,
-                "truncated": tail_int is not None and line_count >= tail_int,
-                "cli_command": _build_log_cli_command(container.name, tail, tail_int, timestamps, since, until)
+                "truncated": tail_int is not None and line_count >= tail_int
             }
         }), 200
     except docker.errors.NotFound:

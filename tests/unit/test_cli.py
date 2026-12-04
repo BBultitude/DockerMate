@@ -32,8 +32,8 @@ SAMPLES = {
     'network.remove': {'name': 'apps'},
     'network.connect': {'name': 'apps', 'container': 'web', 'ip': '172.20.0.10'},
     'network.disconnect': {'name': 'apps', 'container': 'web'},
-    'volume.create': {'name': 'data'},
-    'volume.remove': {'name': 'data'},
+    'volume.create': {'name': 'data', 'driver': 'local'},
+    'volume.remove': {'name': 'data', 'force': True},
     'volume.prune': {},
     'volume.backup': {'name': 'data', 'dir': '/srv/exports', 'file': 'data.tar.gz'},
     'volume.restore': {'name': 'data', 'dir': '/srv/exports', 'file': 'data.tar.gz'},
@@ -64,6 +64,8 @@ def test_simple_commands_are_exact():
     assert cli.commands('container.delete', SAMPLES['container.delete']) == ['docker rm -f -v web']
     assert cli.commands('network.connect', SAMPLES['network.connect']) == [
         'docker network connect \\\n  --ip 172.20.0.10 \\\n  apps \\\n  web']
+    assert cli.commands('volume.remove', SAMPLES['volume.remove']) == ['docker volume rm -f data']
+    assert cli.commands('volume.create', {'name': 'data', 'driver': 'nfs'}) == ['docker volume create --driver nfs data']
     assert cli.commands('stack.down', SAMPLES['stack.down']) == [
         'docker compose -p media -f stacks/media/docker-compose.yml down -v']
 

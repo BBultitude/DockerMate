@@ -47,6 +47,7 @@ class UpdateHistory(Base):
             'container_name':  self.container_name,
             'old_image':       self.old_image,
             'new_image':       self.new_image,
+            'old_image_id':    self.old_image_id,
             'old_digest':      self.old_digest,
             'new_digest':      self.new_digest,
             'status':          self.status,
