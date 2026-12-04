@@ -432,6 +432,62 @@ def release_volume(volume_id):
         }), 500
 
 
+# =============================================================================
+# Backup / restore (helper container runs tar; archives live in the exports folder)
+# =============================================================================
+
+def _backup_response(action):
+    """Run a VolumeManager action and turn its errors into JSON responses."""
+    try:
+        with VolumeManager() as manager:
+            return jsonify(action(manager)), 200
+    except VolumeNotFoundError as e:
+        return jsonify({"success": False, "error": str(e), "error_type": "VolumeNotFoundError"}), 404
+    except (ValidationError, VolumeInUseError) as e:
+        return jsonify({"success": False, "error": str(e), "error_type": type(e).__name__}), 400
+    except DockerConnectionError as e:
+        logger.error(f"Backup/restore failed: {e}")
+        return jsonify({"success": False, "error": str(e), "error_type": "DockerConnectionError"}), 500
+    except Exception:
+        logger.exception("Unexpected error in volume backup/restore")
+        return jsonify({"success": False, "error": _MSG_UNEXPECTED_ERROR, "error_type": "ServerError"}), 500
+
+
+@volumes_bp.route('/backups', methods=['GET'])
+def list_backups():
+    """
+    GET /api/volumes/backups
+
+    Backup archives in the exports folder, newest first, plus the folder's path on the host.
+    """
+    return _backup_response(lambda m: m.list_backups())
+
+
+@volumes_bp.route('/<path:volume_id>/backup', methods=['POST'])
+@limiter.limit("30 per minute", scope="mutation_limit")
+def backup_volume(volume_id):
+    """
+    POST /api/volumes/<volume_id>/backup
+
+    Archive the volume to <exports>/<name>-<timestamp>.tar.gz using a throwaway helper
+    container (`docker run --rm -v <volume>:/data:ro -v <exports>:/backup alpine tar czf ...`).
+    """
+    return _backup_response(lambda m: m.backup_volume(volume_id))
+
+
+@volumes_bp.route('/<path:volume_id>/restore', methods=['POST'])
+@limiter.limit("30 per minute", scope="mutation_limit")
+def restore_volume(volume_id):
+    """
+    POST /api/volumes/<volume_id>/restore
+    Body: {"file": "<backup file name from /api/volumes/backups>"}
+
+    Extract the archive into the volume. Refused while a container is using the volume.
+    """
+    data = request.get_json(silent=True) or {}
+    return _backup_response(lambda m: m.restore_volume(volume_id, data.get('file', '')))
+
+
 @volumes_bp.route('/prune', methods=['POST'])
 @limiter.limit("30 per minute", scope="mutation_limit")
 def prune_volumes():
