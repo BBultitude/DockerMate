@@ -109,6 +109,10 @@ app.register_blueprint(stacks_bp)
 from backend.api.converter import converter_bp
 app.register_blueprint(converter_bp)
 
+# CLI preview: the docker command equivalent to any action
+from backend.api.cli import cli_bp
+app.register_blueprint(cli_bp)
+
 # Import and initialise rate limiter (Sprint 5 — SEC-001)
 from backend.extensions import limiter
 app.config['RATELIMIT_HEADERS_ENABLED'] = True  # Retry-After / X-RateLimit-* on 429
