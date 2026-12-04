@@ -72,3 +72,22 @@ def test_recreate_memory_limit_is_bytes_and_checked_against_host():
 
     assert cfg['memory'] == 512 * 1024 * 1024
     manager._check_hardware_limits.assert_called_once_with(None, 512 * 1024 * 1024)
+
+
+def test_health_endpoint_answers_200_and_reports_a_failed_check_instead_of_hiding_it():
+    from unittest.mock import patch
+    from backend.api import system
+
+    flask_app.config['WTF_CSRF_ENABLED'] = False
+    client = flask_app.test_client()
+    client.set_cookie('auth_session', SessionManager.create_session())
+    system._health_cache['payload'] = None  # don't reuse a cached result from another test
+
+    with patch('backend.utils.docker_client.get_docker_client', side_effect=Exception('docker is down')):
+        response = client.get('/api/system/health')
+
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body['checks']['docker'] == 'error'
+    assert body['status'] == 'unhealthy'
+    system._health_cache['payload'] = None

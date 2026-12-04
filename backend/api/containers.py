@@ -311,7 +311,9 @@ def create_container():
         "auto_start": true,                   # Optional (default: true)
         "pull_if_missing": true,              # Optional (default: true)
         "cpu_limit": 1.5,                     # Optional (cores)
-        "memory_limit": 536870912             # Optional (bytes) - frontend converts MB→bytes before sending
+        "memory_limit": 536870912,            # Optional (bytes) - frontend converts MB→bytes before sending
+        "network": "apps",                    # Optional network to attach to
+        "ip": "172.20.0.10"                   # Optional fixed IPv4 on that network (must be free)
     }
     
     Success Response (201):
@@ -389,7 +391,8 @@ def create_container():
                 pull_if_missing=data.get('pull_if_missing', True),
                 cpu_limit=data.get('cpu_limit'),
                 memory_limit=data.get('memory_limit'),
-                network=data.get('network')
+                network=data.get('network'),
+                ip=data.get('ip')
             )
         
         logger.info(f"Container created via API: {data['name']}")

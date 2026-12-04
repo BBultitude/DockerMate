@@ -87,5 +87,5 @@ echo "(Your browser will warn about the self-signed certificate.)"
 echo "======================================================================"
 echo ""
 
-# Start Flask application
-exec python3 app.py
+# Start the app under gunicorn (HTTPS, 1 worker + threads; see gunicorn.conf.py)
+exec gunicorn -c gunicorn.conf.py app:app

@@ -64,6 +64,7 @@ def test_simple_commands_are_exact():
     assert cli.commands('container.delete', SAMPLES['container.delete']) == ['docker rm -f -v web']
     assert cli.commands('network.connect', SAMPLES['network.connect']) == [
         'docker network connect \\\n  --ip 172.20.0.10 \\\n  apps \\\n  web']
+    assert cli.commands('network.create', {'name': 'apps'}) == ['docker network create apps']  # short commands stay on one line
     assert cli.commands('volume.remove', SAMPLES['volume.remove']) == ['docker volume rm -f data']
     assert cli.commands('volume.create', {'name': 'data', 'driver': 'nfs'}) == ['docker volume create --driver nfs data']
     assert cli.commands('stack.down', SAMPLES['stack.down']) == [

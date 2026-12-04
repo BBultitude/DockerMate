@@ -656,6 +656,17 @@ class CertificateManager:
             return True
 
     @staticmethod
+    def ensure_certificate() -> tuple:
+        """(cert_path, key_path) of the certificate to serve, generating a new
+        self-signed one first if it is missing, expiring soon or lacks a host IP."""
+        cert_path = os.path.join(DEFAULT_SSL_DIR, 'cert.pem')
+        key_path = os.path.join(DEFAULT_SSL_DIR, 'key.pem')
+        if CertificateManager.needs_regeneration(cert_path):
+            logger.info("Generating self-signed certificate...")
+            CertificateManager.generate_self_signed_cert()
+        return cert_path, key_path
+
+    @staticmethod
     def get_certificate_info(cert_path: str) -> Optional[Dict[str, any]]:
         """
         Extract information from a certificate file

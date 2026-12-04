@@ -25,7 +25,7 @@ import logging
 import time
 from flask import Blueprint, jsonify
 
-from backend.models.host_config import HostConfig
+from backend.utils.hardware_detector import get_hardware
 from backend.models.database import SessionLocal
 
 # Configure logging
@@ -122,55 +122,19 @@ def get_hardware_profile():
         - Used throughout UI for hardware-aware validation
         - DockerMate feature (no Docker CLI equivalent)
     """
-    db = None
     try:
-        # Get database session
-        db = SessionLocal()
-        
-        # Get or create hardware config from database
-        config = HostConfig.get_or_create(db)
-        
-        # If config exists but profile is UNKNOWN, it hasn't been detected yet
-        if config.profile_name == 'UNKNOWN' or config.cpu_cores == 0:
-            logger.warning("Hardware profile not detected yet - returning defaults")
-            # Try to detect hardware now
-            try:
-                from backend.utils.hardware_detector import update_host_config
-                config = update_host_config(db, config)
-                db.commit()
-                db.refresh(config)
-            except Exception as detect_error:
-                logger.error(f"Hardware detection failed: {detect_error}")
-                # Return basic defaults if detection fails
-                hardware_data = {
-                    "profile_name": "UNKNOWN",
-                    "max_containers": 50,
-                    "cpu_count": 0,
-                    "total_memory_gb": 0.0,
-                    "total_memory_bytes": 0,
-                    "description": "Hardware profile not yet detected"
-                }
-                return jsonify({
-                    "success": True,
-                    "data": hardware_data,
-                    "warning": "Hardware profile not yet detected"
-                }), 200
-        
-        # Build response with hardware info
-        hardware_data = {
-            "profile_name": config.profile_name,
-            "max_containers": config.max_containers,
-            "cpu_count": config.cpu_cores,
-            "total_memory_gb": round(config.ram_gb, 2),
-            "total_memory_bytes": int(config.ram_gb * (1024**3)),
-            "description": f"Hardware profile: {config.profile_name}"
-        }
-        
+        hw = get_hardware()
         return jsonify({
             "success": True,
-            "data": hardware_data
+            "data": {
+                "profile_name": hw.profile_name,
+                "max_containers": hw.max_containers,
+                "cpu_count": hw.cpu_cores,
+                "total_memory_gb": round(hw.ram_gb, 2),
+                "total_memory_bytes": int(hw.ram_gb * (1024**3)),
+                "description": f"Hardware profile: {hw.profile_name}"
+            }
         }), 200
-        
     except Exception as e:
         logger.exception(f"Failed to get hardware profile: {e}")
         return jsonify({
@@ -178,9 +142,6 @@ def get_hardware_profile():
             "error": f"Failed to retrieve hardware information: {str(e)}",
             "error_type": "ServerError"
         }), 500
-    finally:
-        if db:
-            db.close()
 
 
 def _check_failed(domain, name, error):
@@ -314,16 +275,12 @@ def _hc_volumes():
 
 def _hc_capacity(client):
     try:
-        db = SessionLocal()
-        try:
-            config = HostConfig.get_or_create(db)
-        finally:
-            db.close()
-        if client and config.max_containers:
+        max_containers = get_hardware().max_containers
+        if client and max_containers:
             total = len(client.containers.list(all=True))
-            pct = round((total / config.max_containers) * 100)
+            pct = round((total / max_containers) * 100)
             if pct >= 80:
-                msg = f"Capacity at {pct}% ({total}/{config.max_containers} containers)"
+                msg = f"Capacity at {pct}% ({total}/{max_containers} containers)"
                 return "warning", [{"domain": "dockermate", "message": msg}]
         return "ok", []
     except Exception as e:

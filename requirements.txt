@@ -8,6 +8,9 @@ SQLAlchemy==2.0.36
 alembic==1.14.0
 Flask-Migrate==4.0.7
 
+# Production web server
+gunicorn==23.0.0
+
 # Authentication & Security
 Flask-Login==0.6.3
 Flask-Limiter==3.6.0

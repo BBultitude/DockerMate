@@ -51,6 +51,8 @@ Usage:
 import os
 import platform
 import psutil
+from functools import lru_cache
+from types import SimpleNamespace
 from typing import Dict, Any
 
 
@@ -241,6 +243,17 @@ def detect_hardware_profile() -> Dict[str, Any]:
     profile['is_raspberry_pi'] = is_pi
     
     return profile
+
+
+@lru_cache(maxsize=1)
+def get_hardware() -> SimpleNamespace:
+    """The detected hardware and its profile as attributes (profile_name, cpu_cores,
+    ram_gb, max_containers, network_size_limit, ...).
+
+    Detected live and cached: hardware doesn't change while the app runs, so no
+    database table is needed.
+    """
+    return SimpleNamespace(**detect_hardware_profile())
 
 
 def update_host_config(db, host_config):

@@ -150,19 +150,8 @@ def create_ssl_context():
     - Browser will show warning (one-time security exception needed)
     - DockerMate is not meant to be internet-facing
     """
-    cert_path = os.path.join(Config.SSL_DIR, 'cert.pem')
-    key_path = os.path.join(Config.SSL_DIR, 'key.pem')
-    
-    # Generate if missing, expiring soon, or the host IP changed
-    if CertificateManager.needs_regeneration(cert_path):
-        logger.info("Generating self-signed certificate...")
-        try:
-            CertificateManager.generate_self_signed_cert()
-            logger.info("✓ Self-signed certificate generated successfully")
-        except Exception as e:
-            logger.error(f"Failed to generate certificate: {e}")
-            raise
-    
+    cert_path, key_path = CertificateManager.ensure_certificate()
+
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert_path, key_path)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -563,47 +552,31 @@ def internal_error(error):
 # Application Startup
 # ========================================
 
+def startup():
+    """One-time work shared by `python app.py` and gunicorn: folders, database, background jobs."""
+    Config.ensure_directories()
+    init_db()
+    logger.info("✓ Directories and database ready")
+
+    if app.config.get('TESTING'):
+        return
+
+    try:
+        from backend.services.metrics_worker import start_metrics_worker
+        start_metrics_worker(interval_seconds=60)  # health metrics every 60 seconds
+        logger.info("✓ Metrics worker started")
+    except Exception as e:
+        logger.warning(f"Failed to start metrics worker ({e}); health history won't be collected")
+
+    try:
+        from backend.services.scheduler import start_scheduler
+        start_scheduler()  # image update check every 6 hours
+    except Exception as e:
+        logger.warning(f"Failed to start scheduler ({e}); image updates won't be checked automatically")
+
+
 if __name__ == '__main__':
-    # Ensure all required directories exist
-    logger.info("Ensuring required directories exist...")
-    try:
-        Config.ensure_directories()
-        logger.info("✓ Directories created successfully")
-    except Exception as e:
-        logger.error(f"Failed to create directories: {e}")
-        raise
-
-    # Initialize database
-    logger.info("Initializing database...")
-    try:
-        init_db()
-        logger.info("✓ Database initialized successfully")
-    except Exception as e:
-        logger.error(f"Database initialization failed: {e}")
-        raise
-
-    # Start health metrics collection worker (Sprint 5 Tasks 5-7)
-    if not app.config.get('TESTING'):
-        logger.info("Starting health metrics collection worker...")
-        try:
-            from backend.services.metrics_worker import start_metrics_worker
-            start_metrics_worker(interval_seconds=60)  # Collect every 60 seconds
-            logger.info("✓ Metrics worker started")
-        except Exception as e:
-            logger.warning(f"Failed to start metrics worker: {e}")
-            logger.warning("Health monitoring will work but historical metrics won't be collected")
-
-    # Always HTTPS (self-signed cert), including first-run /setup, so the
-    # Secure session cookie works and setup needs no restart.
-    logger.info("Starting DockerMate with HTTPS...")
-    try:
-        context = create_ssl_context()
-        logger.info("✓ SSL context created")
-        logger.info("=" * 50)
-        logger.info("DockerMate is running!")
-        logger.info("Access at: https://localhost:5000")
-        logger.info("=" * 50)
-        app.run(host='0.0.0.0', port=5000, ssl_context=context, debug=False)  # NOSONAR
-    except Exception as e:
-        logger.error(f"Failed to start server: {e}")
-        raise
+    # Development server (`python app.py`). In Docker, gunicorn runs the app (see gunicorn.conf.py).
+    startup()
+    logger.info("Starting DockerMate with HTTPS on https://localhost:5000 ...")
+    app.run(host='0.0.0.0', port=5000, ssl_context=create_ssl_context(), debug=False)  # NOSONAR

@@ -47,7 +47,7 @@ Usage:
 
 Educational Notes:
 - Service layer pattern separates business logic from API routes
-- Hardware limits enforced via HostConfig from Task 1
+- Hardware limits enforced from the live hardware profile (utils/hardware_detector.get_hardware)
 - Docker SDK integration via DockerClient from Task 2
 - Database persistence via Container model from Task 3
 - Non-blocking health checks teach async monitoring patterns
@@ -71,7 +71,7 @@ from backend.utils.exceptions import (
 )
 from backend.models.database import SessionLocal, utcnow
 from backend.models.container import Container
-from backend.models.host_config import HostConfig
+from backend.utils.hardware_detector import get_hardware
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -115,9 +115,6 @@ class ContainerManager:
         """
         self.db = db or SessionLocal()
         self._owns_session = db is None
-        
-        # Cache host config for hardware limits
-        self._host_config = None
     
     def __enter__(self):
         """Context manager entry."""
@@ -128,25 +125,9 @@ class ContainerManager:
         if self._owns_session and self.db:
             self.db.close()
     
-    def _get_host_config(self) -> HostConfig:
-        """
-        Get or cache host configuration for hardware limits.
-
-        Returns:
-            HostConfig: Hardware profile configuration
-
-        Educational:
-            - Lazy loading: Only fetches when needed
-            - Caching: Avoids repeated database queries
-            - Singleton pattern: HostConfig has single row (id=1)
-        """
-        if self._host_config is None:
-            self._host_config = HostConfig.get_or_create(self.db)
-        return self._host_config
-
-    # =========================================================================
-    # SHARED PRIVATE HELPERS
-    # =========================================================================
+    def _get_host_config(self):
+        """The detected hardware profile (live, cached): cpu_cores, ram_gb, profile_name, ..."""
+        return get_hardware()
 
     def _extract_port_list(self, network_settings: dict) -> list:
         """Extract Docker port bindings into a deduplicated list of dicts."""
@@ -197,6 +178,10 @@ class ContainerManager:
             'port_bindings': {k: v for k, v in network_ports.items() if v},
             'binds': host.get('Binds') or [],
             'networks': list(network_settings.get('Networks', {}).keys()),
+            # Only a fixed IP chosen by the user shows up as IPAMConfig; automatic ones do not
+            'ips': {name: (info.get('IPAMConfig') or {}).get('IPv4Address')
+                    for name, info in network_settings.get('Networks', {}).items()
+                    if (info.get('IPAMConfig') or {}).get('IPv4Address')},
         }
 
     def _build_recreate_kwargs(self, name: str, image: str, cfg: dict) -> dict:
@@ -348,7 +333,8 @@ class ContainerManager:
         pull_if_missing: bool = True,
         cpu_limit: Optional[float] = None,
         memory_limit: Optional[int] = None,
-        network: Optional[str] = None
+        network: Optional[str] = None,
+        ip: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Create a new container with validation and optional auto-start.
@@ -378,6 +364,8 @@ class ContainerManager:
             pull_if_missing: Pull image if not found locally (default: True)
             cpu_limit: CPU limit (cores, e.g., 1.5)
             memory_limit: Memory limit (bytes)
+            network: Network to attach to (name or ID)
+            ip: Fixed IPv4 address on that network (must be free and inside its subnet)
         
         Returns:
             dict: Container details including:
@@ -406,6 +394,14 @@ class ContainerManager:
         # Step 1: Validation
         self._validate_create_request(name, image, restart_policy)
         self._check_hardware_limits(cpu_limit, memory_limit)
+        if ip:
+            if not network:
+                raise ValidationError("A fixed IP needs a network to put it on")
+            from backend.services.network_manager import NetworkManager
+            with NetworkManager() as net_manager:
+                problem = net_manager.check_ip(network, ip)
+            if problem:
+                raise ValidationError(problem)
         
         # Step 2: Get Docker client
         client = get_docker_client()
@@ -426,6 +422,11 @@ class ContainerManager:
         try:
             docker_container = client.containers.create(**container_config)
             logger.info(f"Container created: {name} (ID: {docker_container.short_id})")
+            if ip:
+                # Docker only takes a fixed IP when connecting, so re-attach with it before start
+                net = client.networks.get(network)
+                net.disconnect(docker_container)
+                net.connect(docker_container, ipv4_address=ip)
         except APIError as e:
             raise ContainerOperationError(
                 f"Failed to create container {name}: {e.explanation}"
@@ -1213,7 +1214,7 @@ class ContainerManager:
         container is removed and the old one is renamed back (and restarted if
         it was running), so a failed update never loses the container.
 
-        Known limit: static IPs and network aliases are not preserved.
+        Fixed IPs are kept. Known limit: network aliases are not preserved.
         """
         was_running = old_docker.status == 'running'
         backup_name = f"{name}-old"
@@ -1231,8 +1232,13 @@ class ContainerManager:
             if first_net:
                 create_kwargs['network'] = first_net
             new_docker = client.containers.create(**create_kwargs)
+            ips = cfg.get('ips') or {}
+            if first_net and ips.get(first_net):
+                net = client.networks.get(first_net)  # fixed IPs are only set when connecting
+                net.disconnect(new_docker)
+                net.connect(new_docker, ipv4_address=ips[first_net])
             for net_name in other_nets:
-                client.networks.get(net_name).connect(new_docker)
+                client.networks.get(net_name).connect(new_docker, ipv4_address=ips.get(net_name))
             new_docker.start()
         except Exception as e:
             detail = (e.explanation or str(e)) if isinstance(e, APIError) else str(e)

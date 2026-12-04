@@ -144,6 +144,46 @@
                 }
             });
 
+            // Picks an IP for a container on a network: automatic (outside reserved ranges),
+            // the next free IP of a reserved range, or a specific one. Calls setIp('') when
+            // Docker should choose. Usage: components/ip_chooser.html
+            Alpine.data('ipChooser', (getNetwork, setIp) => ({
+                mode: 'auto',   // auto | range | custom
+                range: '',
+                custom: '',
+                ranges: [],     // names of the reserved blocks on the chosen network
+                note: '',
+                _net: null,
+                _seq: 0,
+                async refresh() {
+                    const network = getNetwork();          // read first so x-effect re-runs on change
+                    const { mode, range, custom } = this;
+                    const seq = ++this._seq;
+                    if (!network) { this._net = null; this.ranges = []; this.note = ''; setIp(''); return; }
+                    if (network !== this._net) {
+                        this._net = network;
+                        this.ranges = [];
+                        try {
+                            const r = await fetch(`/api/networks/${encodeURIComponent(network)}/ips`);
+                            const d = r.ok ? await r.json() : null;
+                            this.ranges = ((d && d.data && d.data.reserved) || []).map(x => x.range_name).filter(Boolean);
+                        } catch (e) { console.error('ipChooser ranges:', e); }
+                        if (seq !== this._seq) return;
+                    }
+                    if (mode === 'custom') { this.note = ''; setIp(custom.trim()); return; }
+                    if (mode === 'range' && !range) { this.note = 'Choose a range'; setIp(''); return; }
+                    if (mode === 'auto' && !this.ranges.length) { this.note = 'Docker picks the next address'; setIp(''); return; }
+                    const url = `/api/networks/${encodeURIComponent(network)}/next-ip` + (mode === 'range' ? `?range=${encodeURIComponent(range)}` : '');
+                    try {
+                        const r = await fetch(url);
+                        const d = await r.json();
+                        if (seq !== this._seq) return;
+                        if (d.success) { this.note = `Will use ${d.ip}`; setIp(d.ip); }
+                        else { this.note = d.error || 'No address available'; setIp(''); }
+                    } catch (e) { this.note = 'Could not look up a free IP'; setIp(''); }
+                }
+            }));
+
             // A live "Docker CLI Equivalent" box. Usage:
             //   <div x-data="cliPanel('container.delete', () => ({ name: x }))" x-effect="refresh()"> ... x-text="text"
             // getParams returns null while there is nothing to show yet.
@@ -199,7 +239,7 @@
                 <span class="text-slate-500" x-text="'(' + $store.cli.log.length + ')'"></span>
             </button>
             <code x-show="!$store.cli.open" class="flex-1 truncate text-green-400 font-mono"
-                  x-text="$store.cli.log[0] ? $store.cli.log[0].commands[0].split('\n')[0] : ''"></code>
+                  x-text="$store.cli.log[0] ? $store.cli.log[0].commands[0].replace(/ \\\n\s*/g, ' ').split('\n')[0] : ''"></code>
             <div class="flex-1" x-show="$store.cli.open"></div>
             <div class="flex items-center gap-1" role="group" aria-label="Command detail">
                 <template x-for="m in ['short', 'full', 'script']" :key="m">

@@ -238,6 +238,27 @@ def get_ip_allocations(network_id):
 
 
 # ------------------------------------------------------------------
+# Next free IP (IPAM)
+# ------------------------------------------------------------------
+
+@networks_bp.route('/<network_id>/next-ip', methods=['GET'])
+def next_free_ip(network_id):
+    """
+    GET /api/networks/<network_id>/next-ip[?range=<reservation name>]
+
+    The next IP to hand out: the first free IP inside the named reserved range, or
+    (without ?range) the first free IP outside every reservation.
+    """
+    try:
+        with NetworkManager() as manager:
+            result = manager.next_free_ip(network_id, request.args.get('range') or None)
+        return jsonify(result), (200 if result['success'] else 404)
+    except Exception as e:
+        logger.exception(f"next_free_ip failed: {e}")
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+# ------------------------------------------------------------------
 # Reserve an IP range
 # ------------------------------------------------------------------
 
@@ -321,16 +342,18 @@ def connect_container(network_id):
 
     Body (JSON):
         container_id  (str)  — Docker container ID or name
+        ip            (str)  — optional fixed IPv4 address (must be free and inside the subnet)
     """
     data = request.get_json(silent=True) or {}
-    container_id = data.get('container_id', '').strip()
+    container_id = (data.get('container_id') or '').strip()
+    ip = (data.get('ip') or '').strip() or None
 
     if not container_id:
         return jsonify({'success': False, 'error': 'container_id is required'}), 400
 
     try:
         with NetworkManager() as manager:
-            result = manager.connect_container(network_id, container_id)
+            result = manager.connect_container(network_id, container_id, ip)
 
         if result['success']:
             return jsonify(result), 200

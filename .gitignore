@@ -214,3 +214,5 @@ cookies.txt
 *.bak
 *.backup
 *~
+# Playwright MCP browser-tool output (snapshots, console logs)
+.playwright-mcp/

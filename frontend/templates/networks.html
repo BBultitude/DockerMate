@@ -542,6 +542,8 @@
                     Pick a container to add to <span class="text-white font-mono" x-text="showConnectModal ? showConnectModal.name : ''"></span>
                 </p>
 
+                {% with ip_network="showConnectModal ? showConnectModal.name : ''", ip_setter="connectIp = ip" %}{% include 'components/ip_chooser.html' %}{% endwith %}
+
                 <div x-show="connectLoading" class="text-center py-6 text-slate-500 text-sm">Loading containers…</div>
 
                 <div x-show="!connectLoading && availableToConnect.length > 0" class="max-h-56 overflow-y-auto space-y-1.5">
@@ -629,6 +631,7 @@ function networksComponent() {
         showConnectModal: null,        // network object when open
         allContainers: [],             // fetched from /api/containers
         connectLoading: false,
+        connectIp: '',                 // IP chosen in the connect dialog ('' = Docker picks)
 
         // IP allocations (loaded when detail panel opens)
         ipAllocations: null,
@@ -1063,12 +1066,12 @@ function networksComponent() {
                         'Content-Type': 'application/json',
                         ...getCSRFHeaders()
                     },
-                    body: JSON.stringify({ container_id: containerId })
+                    body: JSON.stringify({ container_id: containerId, ip: this.connectIp || undefined })
                 });
                 const data = await res.json();
                 if (data.success) {
                     this.showToast(`Connected '${data.container_name}'`, 'success');
-                    Alpine.store('cli').record('network.connect', { name: this.showConnectModal.name, container: data.container_name });
+                    Alpine.store('cli').record('network.connect', { name: this.showConnectModal.name, container: data.container_name, ip: data.ip || undefined });
                     this.showConnectModal = null;
                     // Refresh detail panel so the new container appears
                     if (this.selectedNetwork) {

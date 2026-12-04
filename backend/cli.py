@@ -152,7 +152,10 @@ def params_from_inspect(attrs: Dict[str, Any], image_attrs: Optional[Dict[str, A
 
     labels = {k: v for k, v in (cfg.get('Labels') or {}).items()
               if image_labels.get(k) != v and not k.startswith('com.dockermate.')}
-    networks = [n for n in (attrs.get('NetworkSettings', {}).get('Networks') or {})]
+    net_settings = attrs.get('NetworkSettings', {}).get('Networks') or {}
+    networks = list(net_settings)
+    network = next((n for n in networks if n != 'bridge'), None)
+    fixed_ip = ((net_settings.get(network) or {}).get('IPAMConfig') or {}).get('IPv4Address') if network else None
     policy = (host.get('RestartPolicy') or {}).get('Name') or ''
 
     return {
@@ -162,7 +165,8 @@ def params_from_inspect(attrs: Dict[str, Any], image_attrs: Optional[Dict[str, A
         'volumes': list(host.get('Binds') or []),
         'env_vars': env,
         'labels': labels,
-        'network': next((n for n in networks if n != 'bridge'), None),
+        'network': network,
+        'ip': fixed_ip,
         'restart_policy': policy,
         'cpu_limit': (host.get('NanoCpus') or 0) / 1e9 or None,
         'memory_limit': host.get('Memory') or None,
@@ -403,7 +407,10 @@ def render(cmds: List[List[str]], mode: str = 'full', verify: Optional[List[str]
     lines = []
     for parts in cmds:
         keep = [x for x in parts if not (short and isinstance(x, _Extra))]
-        lines.append(' '.join(keep) if short else ' \\\n  '.join(keep))
+        flat = ' '.join(keep)
+        # Full mode: one flag per line, but only when that helps (several flags or a long line)
+        multiline = not short and (len(keep) > 3 or len(flat) > 72)
+        lines.append(' \\\n  '.join(keep) if multiline else flat)
     if mode != 'script':
         return lines
     script = ['#!/bin/bash', 'set -euo pipefail', ''] + [c + '\n' for c in lines]
