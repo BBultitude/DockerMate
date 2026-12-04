@@ -220,7 +220,7 @@ class PasswordManager:
             strength += 1
         if re.search(r'[!@#$%^&*(),.?":{}|<>]', password):
             strength += 1
-        return strength, []
+        return strength, issues
 
     @staticmethod
     def validate_password_strength(password: str) -> Dict:

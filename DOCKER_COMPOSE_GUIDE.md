@@ -10,15 +10,11 @@ DockerMate uses Docker Compose for development to match production architecture 
 # Start development environment
 docker compose -f docker-compose.dev.yml up --build
 
-# Access application
-# http://localhost:5000
+# Access application (self-signed certificate - accept the browser warning)
+# https://localhost:5000
 
-# Default credentials (development only)
-# Username: admin
-# Password: admin123
+# First visit: create the admin account on the setup page
 ```
-
-**⚠️ IMPORTANT:** Change the default password after first login!
 
 ## Prerequisites
 
@@ -229,9 +225,7 @@ docker compose -f docker-compose.dev.yml logs
 docker compose -f docker-compose.dev.yml down -v
 docker compose -f docker-compose.dev.yml up --build
 
-# Default credentials will be created:
-# Username: admin
-# Password: admin123
+# First visit to https://localhost:5000 shows the setup page to create the admin account
 ```
 
 ### Container Won't Start
@@ -383,7 +377,7 @@ Configure in `docker-compose.dev.yml`:
 | `FLASK_ENV` | `development` | Flask environment mode |
 | `FLASK_DEBUG` | `1` | Enable debug mode |
 | `DATABASE_PATH` | `/app/data/dockermate.db` | SQLite database location |
-| `DOCKERMATE_SSL_MODE` | `disabled` | Disable HTTPS for development |
+| `DOCKERMATE_SESSION_EXPIRY` | `8h` | Login session length |
 | `PYTHONUNBUFFERED` | `1` | Show logs immediately |
 
 ## Production vs Development

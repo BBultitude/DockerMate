@@ -38,6 +38,20 @@
                 ...additionalHeaders
             };
         }
+
+        // Expired/missing session: any /api call answering 401 sends the user to the login page
+        // (the login call itself also returns 401 for a wrong password, so skip /api/auth/).
+        (function () {
+            const originalFetch = window.fetch.bind(window);
+            window.fetch = async (input, init) => {
+                const response = await originalFetch(input, init);
+                const url = typeof input === 'string' ? input : (input && input.url) || '';
+                if (response.status === 401 && url.startsWith('/api/') && !url.startsWith('/api/auth/')) {
+                    window.location.href = '/login';
+                }
+                return response;
+            };
+        })();
     </script>
     
     <style>

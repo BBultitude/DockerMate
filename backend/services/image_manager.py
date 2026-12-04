@@ -383,7 +383,7 @@ class ImageManager:
             - CLI equivalent: docker pull --quiet <image> (pulls only if changed)
         """
         logger.info("Checking for image updates")
-        from backend.utils.registry import get_remote_digest
+        client = get_docker_client()
 
         images_with_updates = []
         all_images = self.db.query(Image).all()
@@ -395,9 +395,11 @@ class ImageManager:
             if image.repository in (_NONE_TAG, '') or image.tag in (_NONE_TAG, ''):
                 continue
 
-            remote_digest = get_remote_digest(image.repository, image.tag)
-            if remote_digest is None:
-                # Registry unreachable or image not public — skip silently
+            try:
+                # Daemon-side lookup: works for any registry (Hub, ghcr.io, quay.io…)
+                remote_digest = client.images.get_registry_data(f"{image.repository}:{image.tag}").id
+            except Exception as e:
+                logger.debug(f"Update check skipped for {image.repository}:{image.tag}: {e}")
                 continue
 
             if image.digest and image.digest != remote_digest:

@@ -30,6 +30,7 @@ class UpdateHistory(Base):
     container_name = Column(String(255), nullable=False)
     old_image      = Column(String(512), nullable=False)
     new_image      = Column(String(512), nullable=False)
+    old_image_id   = Column(String(128))  # sha256:... of the previous image; rollback target
     old_digest     = Column(String(255))
     new_digest     = Column(String(255))
     status         = Column(String(32), nullable=False, default='success')   # success | failed | rolled_back

@@ -19,13 +19,14 @@ Design Philosophy:
 """
 
 from flask import Flask, redirect, request, jsonify, render_template
+from backend import __version__
 from backend.models.database import init_db, SessionLocal
 from backend.ssl.cert_manager import CertificateManager
 from config import Config
 import ssl
 import os
+import secrets
 import logging
-from datetime import datetime
 
 # Set up logging
 logging.basicConfig(
@@ -38,15 +39,43 @@ logger = logging.getLogger(__name__)
 app = Flask(__name__, 
             template_folder='frontend/templates',
             static_folder='frontend/static')
-_secret_key = os.environ.get('SECRET_KEY')
-if not _secret_key:
-    logger.warning("SECRET_KEY env var not set — CSRF tokens will be invalidated on container restart")
-    _secret_key = os.urandom(24)
-app.secret_key = _secret_key
+
+
+def _load_secret_key() -> str:
+    """SECRET_KEY env var, else a key generated once and kept in DATA_DIR/secret_key.
+
+    A stable key keeps CSRF tokens and Flask sessions valid across restarts.
+    """
+    env_key = os.environ.get('SECRET_KEY')
+    if env_key:
+        return env_key
+    key_path = os.path.join(Config.DATA_DIR, 'secret_key')
+    try:
+        with open(key_path) as f:
+            saved = f.read().strip()
+        if saved:
+            return saved
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        logger.warning(f"Could not read {key_path} ({e}) — using a temporary secret key")
+        return secrets.token_hex(32)
+
+    key = secrets.token_hex(32)
+    try:
+        os.makedirs(Config.DATA_DIR, exist_ok=True)
+        fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            f.write(key)
+    except OSError as e:
+        logger.warning(f"Could not save secret key to {key_path} ({e}) — it will change on restart")
+    return key
+
+
+app.secret_key = _load_secret_key()
 
 # Configuration
 app.config['DATABASE_PATH'] = Config.DATABASE_PATH
-app.config['SSL_MODE'] = Config.SSL_MODE
 
 ## Import and register authentication blueprint
 from backend.api.auth import auth_bp
@@ -93,6 +122,7 @@ csrf.init_app(app)
 
 # Import middleware for route protection
 from backend.auth.middleware import require_auth, get_current_session_info, is_authenticated
+from backend.auth.session_manager import SessionManager
 
 
 def create_ssl_context():
@@ -134,39 +164,61 @@ def create_ssl_context():
     return context
 
 
+_PUBLIC_API_PREFIXES = ('/api/auth/', '/api/health')
+
+
+def _must_change_password() -> bool:
+    from backend.models.user import User
+    db = SessionLocal()
+    try:
+        user = db.query(User).first()
+        return bool(user and user.force_password_change)
+    finally:
+        db.close()
+
+
 @app.before_request
-def force_https():
+def enforce_login_and_password_change():
     """
-    Redirect HTTP to HTTPS
+    Login check for the whole /api/* surface, plus the forced password change.
 
-    This ensures all traffic is encrypted. For home labs, even self-signed
-    HTTPS is better than plain HTTP.
-
-    Exceptions:
-    - Testing mode (app.config['TESTING'])
-    - First-time setup (before setup_complete file exists)
-    - Let's Encrypt validation paths (/.well-known/acme-challenge/)
-    - Requests already using HTTPS
+    - /api/* (except /api/auth/* and /api/health) needs a valid session → 401.
+      The Docker socket makes this API root-equivalent on the host.
+    - While User.force_password_change is set (e.g. after manage.py
+      reset-password --temp) a logged-in user can only reach /settings and
+      /api/auth/*.
+    Page routes still redirect to /login through @require_auth.
     """
-    # Skip HTTPS redirect in testing mode
-    if app.config.get('TESTING'):
-        return
+    path = request.path
+    if path.startswith('/static/'):
+        return None
 
-    if request.is_secure:
-        return
+    is_api = path.startswith('/api/')
+    if is_api and path.startswith(_PUBLIC_API_PREFIXES):
+        return None
 
-    # Allow HTTP during first-time setup
-    setup_complete = os.path.exists(os.path.join(Config.DATA_DIR, 'setup_complete'))
-    if not setup_complete:
-        return
+    token = request.cookies.get('auth_session')
+    session_info = SessionManager.get_session_info(token) if token else None
 
-    # Allow Let's Encrypt validation
-    if request.path.startswith('/.well-known/acme-challenge/'):
-        return
+    if not session_info:
+        if is_api:
+            return jsonify({
+                "success": False,
+                "error": "Authentication required",
+                "redirect": "/login"
+            }), 401
+        return None
 
-    # Redirect to HTTPS
-    url = request.url.replace('http://', 'https://', 1)  # NOSONAR
-    return redirect(url, code=301)
+    if _must_change_password():
+        if is_api:
+            return jsonify({
+                "success": False,
+                "error": "Password change required",
+                "redirect": "/settings?force=1"
+            }), 403
+        if path != '/settings':
+            return redirect('/settings?force=1')
+    return None
 
 
 @app.after_request
@@ -250,7 +302,7 @@ def health_check():
     """
     return jsonify({
         "status": "healthy",
-        "version": "1.0.0",
+        "version": __version__,
         "service": "DockerMate"
     })
 
@@ -357,12 +409,6 @@ def setup_page():
             )
             db.add(admin_user)
             db.commit()
-
-            # Create setup_complete marker
-            setup_complete_path = os.path.join(Config.DATA_DIR, 'setup_complete')
-            os.makedirs(Config.DATA_DIR, exist_ok=True)
-            with open(setup_complete_path, 'w') as f:
-                f.write(datetime.now().isoformat())
 
             logger.info("Initial setup completed successfully")
 
@@ -535,24 +581,17 @@ if __name__ == '__main__':
             logger.warning(f"Failed to start metrics worker: {e}")
             logger.warning("Health monitoring will work but historical metrics won't be collected")
 
-    # Check if setup is complete
-    setup_complete = os.path.exists(os.path.join(Config.DATA_DIR, 'setup_complete'))
-
-    if not setup_complete:
-        logger.warning("First time setup - running HTTP for initial config")
-        logger.info("Visit http://localhost:5000/setup to complete setup")
-        # Run HTTP only for initial setup
-        app.run(host='0.0.0.0', port=5000, debug=False)  # NOSONAR
-    else:
-        logger.info("Starting DockerMate with HTTPS...")
-        try:
-            context = create_ssl_context()
-            logger.info("✓ SSL context created")
-            logger.info("=" * 50)
-            logger.info("DockerMate is running!")
-            logger.info("Access at: https://localhost:5000")
-            logger.info("=" * 50)
-            app.run(host='0.0.0.0', port=5000, ssl_context=context, debug=False)  # NOSONAR
-        except Exception as e:
-            logger.error(f"Failed to start server: {e}")
-            raise
+    # Always HTTPS (self-signed cert), including first-run /setup, so the
+    # Secure session cookie works and setup needs no restart.
+    logger.info("Starting DockerMate with HTTPS...")
+    try:
+        context = create_ssl_context()
+        logger.info("✓ SSL context created")
+        logger.info("=" * 50)
+        logger.info("DockerMate is running!")
+        logger.info("Access at: https://localhost:5000")
+        logger.info("=" * 50)
+        app.run(host='0.0.0.0', port=5000, ssl_context=context, debug=False)  # NOSONAR
+    except Exception as e:
+        logger.error(f"Failed to start server: {e}")
+        raise

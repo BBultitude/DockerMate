@@ -172,39 +172,3 @@ def get_current_session_info():
         return None
     
     return SessionManager.get_session_info(session_token)
-
-
-def before_request_check():
-    """
-    Flask before_request handler for automatic session validation
-
-    This can be registered globally to validate sessions on every request.
-    Not required if using @require_auth decorator, but can be useful for
-    automatic cleanup of expired sessions.
-
-    Usage in app.py:
-        from backend.auth.middleware import before_request_check
-
-        @app.before_request
-        def check_auth():
-            return before_request_check()
-
-    What it does:
-    - Checks session validity on every request
-    - Cleans up expired sessions automatically
-    - Updates last_accessed timestamp
-    - Does NOT enforce authentication (use @require_auth for that)
-
-    Note: For home labs, this might be overkill. Use @require_auth on
-    specific routes instead for simpler architecture.
-    """
-    session_token = request.cookies.get('auth_session')
-    
-    if session_token:
-        # Validate and update session
-        # This also cleans up expired sessions
-        SessionManager.validate_session(session_token)
-    
-    # Always allow request to proceed
-    # Individual routes use @require_auth to enforce
-    return None

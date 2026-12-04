@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y \
 COPY requirements.txt .
 
 # Install Python dependencies
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt pytest==9.0.3 pytest-cov==4.1.0
 
 # Copy application code (.dockerignore excludes secrets, .git, .env, certs, etc.)
 COPY --chown=dockermate:dockermate --chmod=755 . .

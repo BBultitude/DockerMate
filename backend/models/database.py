@@ -33,6 +33,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 from typing import Generator
+from datetime import datetime, timezone
 import os
 import logging
 
@@ -96,6 +97,15 @@ SessionLocal = sessionmaker(
 # Base class for all ORM models
 # All database models will inherit from this
 Base = declarative_base()
+
+
+def utcnow() -> datetime:
+    """Current UTC time as a naive datetime.
+
+    SQLite hands datetimes back without a time zone, so every value we store
+    or compare must be naive UTC too. Mixing aware and naive raises TypeError.
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 # =============================================================================
 # Database Session Management

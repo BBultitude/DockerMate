@@ -22,12 +22,19 @@ import pytest
 import os
 import secrets
 import tempfile
+
+# Point the app at a throwaway data dir BEFORE any backend import, so tests
+# never touch (or fail to open) the real /app/data database.
+_TEST_DATA_DIR = tempfile.mkdtemp(prefix="dockermate-tests-")
+os.environ["DOCKERMATE_DATA_DIR"] = _TEST_DATA_DIR
+os.environ["DOCKERMATE_DATABASE_PATH"] = os.path.join(_TEST_DATA_DIR, "test.db")
+
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, scoped_session
 from flask import Flask
 
 # Import database components
-from backend.models.database import Base, SessionLocal
+from backend.models.database import Base, SessionLocal, engine as _app_engine
 from backend.models.user import User
 from backend.models.session import Session as SessionModel
 from backend.models.environment import Environment
@@ -36,6 +43,10 @@ from backend.models.container import Container
 
 # Import managers for test setup
 from backend.auth.password_manager import PasswordManager
+
+# Tests that don't use db_setup (API tests that call SessionLocal directly) hit
+# the throwaway on-disk DB above, so give it the schema.
+Base.metadata.create_all(_app_engine)
 
 
 # =============================================================================

@@ -12,6 +12,7 @@ import os
 import tempfile
 import shutil
 from datetime import datetime, timedelta, timezone
+from backend.models.database import utcnow
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from backend.ssl.cert_manager import CertificateManager
@@ -66,7 +67,7 @@ class TestCertificateGeneration:
         cert = x509.load_pem_x509_certificate(cert_data)
         
         # Check validity period
-        now = datetime.now(timezone.utc)
+        now = utcnow()
         not_before = cert.not_valid_before
         not_after = cert.not_valid_after
         
@@ -187,7 +188,7 @@ class TestCertificateGeneration:
         cert = x509.load_pem_x509_certificate(cert_data)
         
         # Compare expiry times (allow 10 second tolerance)
-        time_diff = abs((cert.not_valid_after - result['expires_at']).total_seconds())
+        time_diff = abs((cert.not_valid_after_utc - result['expires_at']).total_seconds())
         assert time_diff < 10
 
 

@@ -8,14 +8,6 @@ echo "======================================================================"
 echo "DockerMate Development Container Starting"
 echo "======================================================================"
 
-# Fix migration state (one-time fix for images table)
-if [ -f "backend/fix_migrations.py" ]; then
-    echo "Fixing migration state..."
-    python3 backend/fix_migrations.py
-    rm backend/fix_migrations.py
-    echo "✓ Migration state fixed"
-fi
-
 # Run database migrations
 echo "Running database migrations..."
 alembic upgrade head
@@ -90,11 +82,8 @@ echo "Starting Flask Application"
 echo "======================================================================"
 echo "Access DockerMate at: https://localhost:5000"
 echo ""
-echo "Default Credentials:"
-echo "  Username: admin"
-echo "  Password: admin123"
-echo ""
-echo "⚠️  Remember to change the password after first login!"
+echo "First run? Open the URL above and create the admin account on the setup page."
+echo "(Your browser will warn about the self-signed certificate.)"
 echo "======================================================================"
 echo ""
 

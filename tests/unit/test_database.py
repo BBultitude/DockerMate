@@ -11,6 +11,7 @@ import pytest
 import os
 import tempfile
 from datetime import datetime, timedelta, timezone
+from backend.models.database import utcnow
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from backend.models.database import Base, get_db
@@ -85,7 +86,7 @@ class TestUserModel:
         db_session.commit()
         
         # Timestamps should be recent
-        now = datetime.now(timezone.utc)
+        now = utcnow()
         assert (now - user.created_at).total_seconds() < 1
         assert (now - user.updated_at).total_seconds() < 1
     
@@ -117,7 +118,7 @@ class TestSessionModel:
     
     def test_create_session(self, db_session):
         """Test creating a session"""
-        expires_at = datetime.now(timezone.utc) + timedelta(hours=8)
+        expires_at = utcnow() + timedelta(hours=8)
         
         session = SessionModel(
             token_hash='a' * 64,
@@ -133,7 +134,7 @@ class TestSessionModel:
     
     def test_session_default_values(self, db_session):
         """Test that session has correct default values"""
-        expires_at = datetime.now(timezone.utc) + timedelta(hours=8)
+        expires_at = utcnow() + timedelta(hours=8)
         
         session = SessionModel(
             token_hash='b' * 64,
@@ -150,7 +151,7 @@ class TestSessionModel:
     
     def test_session_with_metadata(self, db_session):
         """Test session with IP and user agent"""
-        expires_at = datetime.now(timezone.utc) + timedelta(hours=8)
+        expires_at = utcnow() + timedelta(hours=8)
         
         session = SessionModel(
             token_hash='c' * 64,
@@ -270,7 +271,7 @@ class TestDatabaseRelationships:
         db_session.commit()
         
         # Create multiple sessions
-        expires_at = datetime.now(timezone.utc) + timedelta(hours=8)
+        expires_at = utcnow() + timedelta(hours=8)
         for i in range(3):
             session = SessionModel(
                 token_hash=str(i) * 64,

@@ -15,10 +15,11 @@ services:
       - ${DOCKER_GID:-999}
 
     ports:
-      - "5000:5000"  # HTTPS (HTTP redirects to HTTPS)
+      - "5000:5000"  # HTTPS only (self-signed certificate)
 
     volumes:
-      # Docker socket (read-only for security)
+      # Docker socket. NOTE: ':ro' does NOT limit what the Docker API allows -
+      # DockerMate can still create/delete containers, so treat it as root on the host.
       - /var/run/docker.sock:/var/run/docker.sock:ro
       
       # Persistent data
@@ -34,38 +35,16 @@ services:
       # Change this if you want to customize storage paths
       # - DOCKERMATE_DATA_DIR=/app/data
 
-      # Initial setup (optional - wizard prompts if not set)
-      # WARNING: Remove after first setup for security
-      # - DOCKERMATE_INITIAL_PASSWORD=YourSecurePassword123
-      
-      # Emergency password reset (use once, then remove)
-      # - DOCKERMATE_RESET_PASSWORD=true
-      
-      # HTTPS mode
-      - DOCKERMATE_SSL_MODE=self-signed  # or 'letsencrypt' or 'custom'
-      
-      # Let's Encrypt (if using)
-      # Requires public domain and ports 80/443 accessible
-      # - DOCKERMATE_DOMAIN=dockermate.home.example.com
-      # - DOCKERMATE_EMAIL=admin@example.com
-      
       # Session settings
       - DOCKERMATE_SESSION_EXPIRY=8h     # Default session expiry
       - DOCKERMATE_REMEMBER_ME_EXPIRY=7d # Remember me duration
-      
-      # Hardware profile (optional - auto-detected if not set)
-      # Options: RASPBERRY_PI, LOW_END, MEDIUM_SERVER, HIGH_END, ENTERPRISE
-      # - DOCKERMATE_HARDWARE_PROFILE=MEDIUM_SERVER
-      
-      # Host environment (optional - wizard asks if not set)
-      # Options: DEV, UAT, PRD, SANDBOX, MIXED
-      # - DOCKERMATE_HOST_ENVIRONMENT=DEV
-      
-      # Update check interval (per hardware profile if not set)
-      # - DOCKERMATE_UPDATE_CHECK_INTERVAL=6h
-      
-      # Health check interval (per hardware profile if not set)
-      # - DOCKERMATE_HEALTH_CHECK_INTERVAL=5m
+
+      # Optional: host LAN IP to include in the self-signed certificate
+      # - DOCKERMATE_HOST_IP=192.168.1.10
+
+      # Optional: fixed Flask secret key. If unset, one is generated once and
+      # kept in ./data/secret_key.
+      # - SECRET_KEY=change-me
     
     # Health check
     healthcheck:

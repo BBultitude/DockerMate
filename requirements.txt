@@ -27,10 +27,5 @@ PyYAML==6.0.2
 # System Information (Hardware Detection)
 psutil==6.1.1
 
-# Testing
-pytest==9.0.3
-pytest-cov==6.0.0
-coverage==7.6.10
-
 # Development Tools
 python-dotenv==1.2.2

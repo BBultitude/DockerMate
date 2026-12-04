@@ -16,6 +16,7 @@ Test Coverage:
 
 import pytest
 from datetime import datetime, timedelta, timezone
+from backend.models.database import utcnow
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from backend.models.database import Base
@@ -161,7 +162,7 @@ class TestContainerState:
         db_session.commit()
         
         # Update to running
-        test_time = datetime.now(timezone.utc)
+        test_time = utcnow()
         container.update_state('running', test_time)
         
         assert container.state == 'running'
@@ -180,7 +181,7 @@ class TestContainerState:
         db_session.commit()
         
         # Update to exited
-        test_time = datetime.now(timezone.utc)
+        test_time = utcnow()
         container.update_state('exited', test_time)
         
         assert container.state == 'exited'
@@ -198,9 +199,9 @@ class TestContainerState:
         db_session.add(container)
         db_session.commit()
         
-        before = datetime.now(timezone.utc)
+        before = utcnow()
         container.update_state('running')
-        after = datetime.now(timezone.utc)
+        after = utcnow()
         
         assert container.state == 'running'
         assert before <= container.started_at <= after
@@ -250,7 +251,7 @@ class TestContainerProperties:
     
     def test_uptime_seconds_running(self, db_session):
         """Test uptime calculation for running container."""
-        start_time = datetime.now(timezone.utc) - timedelta(seconds=300)  # Started 5 minutes ago
+        start_time = utcnow() - timedelta(seconds=300)  # Started 5 minutes ago
         
         container = Container(
             container_id='uptime123abc45' * 5 + 'abcd',
@@ -406,7 +407,7 @@ class TestContainerResources:
         
         original_time = container.updated_at
         
-        # Sleep not needed - datetime.now(timezone.utc) will be different
+        # Sleep not needed - utcnow() will be different
         container.update_resources(cpu_usage=10.0)
         
         assert container.updated_at >= original_time

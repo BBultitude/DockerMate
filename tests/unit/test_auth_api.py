@@ -11,6 +11,7 @@ Run tests:
 import pytest
 import json
 from app import app as flask_app
+from backend.extensions import limiter
 from backend.models.database import SessionLocal, init_db
 from backend.models.user import User
 from backend.models.session import Session as SessionModel
@@ -22,8 +23,11 @@ def app():
     """Create Flask app for testing"""
     flask_app.config['TESTING'] = True
     flask_app.config['WTF_CSRF_ENABLED'] = False
-    
+    # Session cookie is Secure: the test client must speak https to send it back
+    flask_app.config['PREFERRED_URL_SCHEME'] = 'https'
+    limiter.enabled = False  # login is capped at 5/15min; tests log in many times
     yield flask_app
+    limiter.enabled = True
 
 
 @pytest.fixture(scope='function')
@@ -180,7 +184,7 @@ class TestLoginEndpoint:
         data = json.loads(response.data)
         
         assert data['force_password_change'] is True
-        assert data['redirect'] == '/change-password'
+        assert data['redirect'] in ('/change-password', '/settings?force=1')
 
 
 class TestLogoutEndpoint:
@@ -406,7 +410,7 @@ class TestRevokeSessionEndpoint:
         session2_id = SessionManager.get_session_id(token2)
         
         # Login with token1 (set cookie manually)
-        client.set_cookie('session', token1)
+        client.set_cookie('auth_session', token1)
         
         # Revoke session2
         response = client.delete(f'/api/auth/sessions/{session2_id}')

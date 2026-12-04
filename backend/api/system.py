@@ -22,6 +22,7 @@ Educational Notes:
 """
 
 import logging
+import time
 from flask import Blueprint, jsonify
 
 from backend.models.host_config import HostConfig
@@ -182,6 +183,12 @@ def get_hardware_profile():
             db.close()
 
 
+def _check_failed(domain, name, error):
+    """A health check that throws must not look healthy."""
+    logger.warning(f"{name} health check failed: {error}")
+    return "warning", [{"domain": domain, "message": f"{name} check failed: {error}"}]
+
+
 def _hc_database():
     import sqlalchemy
     db = None
@@ -252,8 +259,7 @@ def _hc_containers(client):
                           "message": f"{len(unhealthy)} container(s) failing health check: {', '.join(unhealthy)}"})
         return ("warning" if warns else "ok"), warns
     except Exception as e:
-        logger.warning(f"Containers health check: {e}")
-        return "ok", []
+        return _check_failed("containers", "Containers", e)
 
 
 def _hc_images(client):
@@ -264,8 +270,10 @@ def _hc_images(client):
         )
         from backend.models.image import Image
         db = SessionLocal()
-        updates_available = db.query(Image).filter(Image.update_available == True).count()
-        db.close()
+        try:
+            updates_available = db.query(Image).filter(Image.update_available == True).count()
+        finally:
+            db.close()
         warns = []
         if dangling_count:
             warns.append({"domain": "images", "message": f"{dangling_count} dangling image(s) present"})
@@ -273,8 +281,7 @@ def _hc_images(client):
             warns.append({"domain": "images", "message": f"{updates_available} image(s) with updates available"})
         return ("warning" if warns else "ok"), warns
     except Exception as e:
-        logger.warning(f"Images health check: {e}")
-        return "ok", []
+        return _check_failed("images", "Images", e)
 
 
 def _hc_networks():
@@ -288,8 +295,7 @@ def _hc_networks():
             return "warning", [{"domain": "networks", "message": msg}]
         return "ok", []
     except Exception as e:
-        logger.warning(f"Networks health check: {e}")
-        return "ok", []
+        return _check_failed("networks", "Networks", e)
 
 
 def _hc_volumes():
@@ -303,15 +309,16 @@ def _hc_volumes():
             return "warning", [{"domain": "volumes", "message": msg}]
         return "ok", []
     except Exception as e:
-        logger.warning(f"Volumes health check: {e}")
-        return "ok", []
+        return _check_failed("volumes", "Volumes", e)
 
 
 def _hc_capacity(client):
     try:
         db = SessionLocal()
-        config = HostConfig.get_or_create(db)
-        db.close()
+        try:
+            config = HostConfig.get_or_create(db)
+        finally:
+            db.close()
         if client and config.max_containers:
             total = len(client.containers.list(all=True))
             pct = round((total / config.max_containers) * 100)
@@ -320,8 +327,53 @@ def _hc_capacity(client):
                 return "warning", [{"domain": "dockermate", "message": msg}]
         return "ok", []
     except Exception as e:
-        logger.warning(f"DockerMate capacity check: {e}")
-        return "ok", []
+        return _check_failed("dockermate", "Capacity", e)
+
+
+# Dashboard and health pages poll this every 10s per open tab and every call
+# walks the Docker API, so reuse the last result briefly.
+# shortcut: per-process cache, 10s TTL; use a shared cache if run with several workers.
+_HEALTH_CACHE_TTL = 10
+_health_cache = {"at": 0.0, "payload": None}
+
+
+def _run_health_checks():
+    checks, warnings = {}, []
+
+    checks["database"], db_warns = _hc_database()
+    warnings.extend(db_warns)
+
+    checks["docker"], client, docker_warns = _hc_docker()
+    warnings.extend(docker_warns)
+
+    checks["containers"], cont_warns = _hc_containers(client)
+    warnings.extend(cont_warns)
+
+    checks["images"], img_warns = _hc_images(client)
+    warnings.extend(img_warns)
+
+    checks["networks"], net_warns = _hc_networks()
+    warnings.extend(net_warns)
+
+    checks["volumes"], vol_warns = _hc_volumes()
+    warnings.extend(vol_warns)
+
+    checks["dockermate"], cap_warns = _hc_capacity(client)
+    warnings.extend(cap_warns)
+
+    if "error" in checks.values():
+        status = "unhealthy"
+    elif "warning" in checks.values():
+        status = "warning"
+    else:
+        status = "healthy"
+
+    return {
+        "success": True,
+        "status": status,
+        "checks": checks,
+        "warnings": warnings
+    }
 
 
 @system_bp.route('/health', methods=['GET'])
@@ -353,42 +405,11 @@ def health_check():
         ]
     }
     """
-    checks, warnings = {}, []
-
-    checks["database"], db_warns = _hc_database()
-    warnings.extend(db_warns)
-
-    checks["docker"], client, docker_warns = _hc_docker()
-    warnings.extend(docker_warns)
-
-    checks["containers"], cont_warns = _hc_containers(client)
-    warnings.extend(cont_warns)
-
-    checks["images"], img_warns = _hc_images(client)
-    warnings.extend(img_warns)
-
-    checks["networks"], net_warns = _hc_networks()
-    warnings.extend(net_warns)
-
-    checks["volumes"], vol_warns = _hc_volumes()
-    warnings.extend(vol_warns)
-
-    checks["dockermate"], cap_warns = _hc_capacity(client)
-    warnings.extend(cap_warns)
-
-    if "error" in checks.values():
-        status = "unhealthy"
-    elif "warning" in checks.values():
-        status = "warning"
-    else:
-        status = "healthy"
-
-    return jsonify({
-        "success": True,
-        "status": status,
-        "checks": checks,
-        "warnings": warnings
-    }), 200
+    now = time.monotonic()
+    if _health_cache["payload"] is None or now - _health_cache["at"] > _HEALTH_CACHE_TTL:
+        _health_cache["payload"] = _run_health_checks()
+        _health_cache["at"] = now
+    return jsonify(_health_cache["payload"]), 200
 
 
 @system_bp.route('/networks', methods=['GET'])

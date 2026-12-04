@@ -6,11 +6,10 @@ Centralizes all configuration with environment variable support.
 Environment Variables:
 - DOCKERMATE_DATA_DIR: Data directory (default: /app/data)
 - DOCKERMATE_DATABASE_PATH: SQLite database path
-- DOCKERMATE_SSL_MODE: SSL mode (self-signed|letsencrypt|custom)
 - DOCKERMATE_SESSION_EXPIRY: Session expiry duration (default: 8h)
 - DOCKERMATE_REMEMBER_ME_EXPIRY: Remember me duration (default: 7d)
-- DOCKERMATE_HARDWARE_PROFILE: Override auto-detection
-- DOCKERMATE_HOST_ENVIRONMENT: Host environment (PRD|UAT|DEV|SANDBOX|MIXED)
+- DOCKERMATE_HOST_IP: Host LAN IP to add to the self-signed certificate
+- SECRET_KEY: Flask secret key (default: generated once in DATA_DIR/secret_key)
 
 Author: DockerMate Team
 License: MIT
@@ -47,25 +46,11 @@ class Config:
     # ============================================
     # Security
     # ============================================
-    SSL_MODE = os.getenv('DOCKERMATE_SSL_MODE', 'self-signed')
     SESSION_EXPIRY = os.getenv('DOCKERMATE_SESSION_EXPIRY', '8h')
     REMEMBER_ME_EXPIRY = os.getenv('DOCKERMATE_REMEMBER_ME_EXPIRY', '7d')
     
     # Bcrypt work factor (12 is good balance for home lab hardware)
     BCRYPT_WORK_FACTOR = 12
-    
-    # ============================================
-    # Hardware & Environment
-    # ============================================
-    HARDWARE_PROFILE = os.getenv('DOCKERMATE_HARDWARE_PROFILE', 'auto')
-    HOST_ENVIRONMENT = os.getenv('DOCKERMATE_HOST_ENVIRONMENT', 'MIXED')
-    
-    # ============================================
-    # Update & Monitoring Intervals
-    # ============================================
-    # These will be adjusted based on detected hardware profile
-    UPDATE_CHECK_INTERVAL = os.getenv('DOCKERMATE_UPDATE_CHECK_INTERVAL', '6h')
-    HEALTH_CHECK_INTERVAL = os.getenv('DOCKERMATE_HEALTH_CHECK_INTERVAL', '5m')
     
     # ============================================
     # Docker
@@ -186,11 +171,6 @@ class Config:
             'DATA_DIR': Config.DATA_DIR,
             'SSL_DIR': Config.SSL_DIR,
             'DATABASE_PATH': Config.DATABASE_PATH,
-            'SSL_MODE': Config.SSL_MODE,
             'SESSION_EXPIRY': Config.SESSION_EXPIRY,
-            'REMEMBER_ME_EXPIRY': Config.REMEMBER_ME_EXPIRY,
-            'HARDWARE_PROFILE': Config.HARDWARE_PROFILE,
-            'HOST_ENVIRONMENT': Config.HOST_ENVIRONMENT,
-            'UPDATE_CHECK_INTERVAL': Config.UPDATE_CHECK_INTERVAL,
-            'HEALTH_CHECK_INTERVAL': Config.HEALTH_CHECK_INTERVAL
+            'REMEMBER_ME_EXPIRY': Config.REMEMBER_ME_EXPIRY
         }

@@ -57,7 +57,7 @@ Educational Notes:
 import logging
 import json
 from typing import List, Dict, Optional, Any
-from datetime import datetime, timezone
+from datetime import datetime
 
 from sqlalchemy.orm import Session
 from docker.errors import NotFound, APIError, ImageNotFound
@@ -69,7 +69,7 @@ from backend.utils.exceptions import (
     DockerConnectionError,
     ValidationError
 )
-from backend.models.database import SessionLocal
+from backend.models.database import SessionLocal, utcnow
 from backend.models.container import Container
 from backend.models.host_config import HostConfig
 
@@ -185,7 +185,9 @@ class ContainerManager:
         config = attrs.get('Config', {})
         host = attrs.get('HostConfig', {})
         network_settings = attrs.get('NetworkSettings', {})
-        network_ports = network_settings.get('Ports') or {}
+        # HostConfig.PortBindings is set even when the container is stopped;
+        # NetworkSettings.Ports is empty then.
+        network_ports = host.get('PortBindings') or {}
         return {
             'env_vars': config.get('Env') or [],
             'labels': config.get('Labels') or {},
@@ -264,15 +266,6 @@ class ContainerManager:
         if not db_container:
             raise ContainerNotFoundError(f"Container '{name_or_id}' not found")
         return db_container
-
-    def _stop_and_remove_docker(self, docker_container, container_name: str) -> None:
-        """Stop (if running) and remove a Docker container, raising ContainerOperationError on failure."""
-        try:
-            if docker_container.status == 'running':
-                docker_container.stop(timeout=10)
-            docker_container.remove()
-        except APIError as e:
-            raise ContainerOperationError(f"Failed to remove container '{container_name}': {e.explanation}")
 
     # =========================================================================
     # CREATE OPERATION
@@ -452,7 +445,7 @@ class ContainerManager:
         # Step 9: Add flag for frontend health polling
         if auto_start:
             container_data['health_check_pending'] = True
-            container_data['health_check_started_at'] = datetime.now(timezone.utc).isoformat()
+            container_data['health_check_started_at'] = utcnow().isoformat()
         
         logger.info(f"Container creation complete: {name}")
         return container_data
@@ -616,11 +609,9 @@ class ContainerManager:
             # Calculate uptime if running
             uptime_seconds = None
             if state.get('Running') and state.get('StartedAt'):
-                try:
-                    started_at = datetime.fromisoformat(state.get('StartedAt').rstrip('Z'))
-                    uptime_seconds = int((datetime.now(timezone.utc) - started_at).total_seconds())
-                except Exception as e:
-                    logger.warning(f"Failed to calculate uptime: {e}")
+                started_at = self._parse_docker_timestamp(state.get('StartedAt'))
+                if started_at:
+                    uptime_seconds = int((utcnow() - started_at).total_seconds())
             
             health_status = {
                 'healthy': status == 'running' and state.get('ExitCode', 0) == 0,
@@ -714,17 +705,17 @@ class ContainerManager:
             existing.ports_json = json.dumps(ports_list)
             existing.cpu_limit = cpu_limit
             existing.memory_limit = memory_limit
-            existing.updated_at = datetime.now(timezone.utc)
+            existing.updated_at = utcnow()
             if state.get('Running'):
                 ts = self._parse_docker_timestamp(state.get('StartedAt', ''))
-                existing.started_at = ts or datetime.now(timezone.utc)
+                existing.started_at = ts or utcnow()
             elif state.get('Status') in ['exited', 'dead']:
                 ts = self._parse_docker_timestamp(state.get('FinishedAt', ''))
                 if ts:
                     existing.stopped_at = ts
             container_record = existing
         else:
-            created_at = self._parse_docker_timestamp(attrs.get('Created', '')) or datetime.now(timezone.utc)
+            created_at = self._parse_docker_timestamp(attrs.get('Created', '')) or utcnow()
             container_record = Container(
                 container_id=docker_container.id,
                 name=docker_container.name.lstrip('/'),
@@ -1196,32 +1187,90 @@ class ContainerManager:
             raise ContainerOperationError(f"Failed to update container: {e.explanation}")
     
     # =========================================================================
-    # IMAGE-UPDATE OPERATION  (Sprint 3 — Phase 2)
+    # RECREATE CORE  (shared by update / retag / reconfigure / rollback)
     # =========================================================================
 
-    @docker_operation
-    def update_container_image(self, name_or_id: str) -> Dict[str, Any]:
+    @staticmethod
+    def _split_networks(networks: List[str]) -> tuple:
+        """Return (network_for_create, networks_to_connect_after).
+
+        Custom networks go first so a container that lived only on a user
+        network is not silently attached to the default bridge.
         """
-        Pull the latest image for a managed container and recreate it.
+        ordered = sorted(networks, key=lambda n: n == 'bridge')
+        if not ordered or ordered[0] == 'bridge':
+            return None, ordered
+        return ordered[0], ordered[1:]
 
-        Steps:
-            1. Read current container config from Docker (ports, volumes, env,
-               restart policy, labels).
-            2. Pull the new image (same repository:tag).
-            3. Stop the running container.
-            4. Remove the old container (keeps volumes unless explicitly pruned).
-            5. Recreate with identical config but the freshly-pulled image.
-            6. Start the new container.
-            7. Write an UpdateHistory record.
+    def _replace_container(self, client, old_docker, name: str, image: str, cfg: dict):
+        """
+        Swap a container for a fresh one built from ``cfg`` + ``image``.
 
-        The old image is intentionally NOT removed — it stays around so that
-        rollback can recreate from it if needed.
+        The old container is stopped and renamed to ``<name>-old`` first and
+        only removed once the new one is running. If anything fails the new
+        container is removed and the old one is renamed back (and restarted if
+        it was running), so a failed update never loses the container.
 
-        Returns:
-            dict with keys: container_id, name, old_image, new_image, status
+        Known limit: static IPs and network aliases are not preserved.
+        """
+        was_running = old_docker.status == 'running'
+        backup_name = f"{name}-old"
+        try:
+            if was_running:
+                old_docker.stop(timeout=10)
+            old_docker.rename(backup_name)
+        except APIError as e:
+            raise ContainerOperationError(f"Failed to stop container '{name}': {e.explanation}")
 
-        Raises:
-            ContainerNotFoundError | ContainerOperationError | ValidationError
+        new_docker = None
+        try:
+            first_net, other_nets = self._split_networks(cfg.get('networks', []))
+            create_kwargs = self._build_recreate_kwargs(name, image, cfg)
+            if first_net:
+                create_kwargs['network'] = first_net
+            new_docker = client.containers.create(**create_kwargs)
+            for net_name in other_nets:
+                client.networks.get(net_name).connect(new_docker)
+            new_docker.start()
+        except Exception as e:
+            detail = (e.explanation or str(e)) if isinstance(e, APIError) else str(e)
+            logger.error(f"Recreate of '{name}' failed, restoring old container: {detail}")
+            if new_docker is not None:
+                try:
+                    new_docker.remove(force=True)
+                except Exception as cleanup_err:
+                    logger.warning(f"Could not remove failed container for '{name}': {cleanup_err}")
+            try:
+                old_docker.rename(name)
+                if was_running:
+                    old_docker.start()
+            except Exception as restore_err:
+                logger.error(f"Could not restore old container '{backup_name}' as '{name}': {restore_err}")
+            raise ContainerOperationError(f"Failed to recreate container: {detail}")
+
+        try:
+            old_docker.remove()
+        except APIError as e:
+            logger.warning(f"New '{name}' is running but old container '{backup_name}' was not removed: {e.explanation}")
+        return new_docker
+
+    def _image_digest(self, client, image_ref: str) -> Optional[str]:
+        """First RepoDigest of a local image, or None."""
+        try:
+            digests = client.images.get(image_ref).attrs.get('RepoDigests', [])
+            return digests[0] if digests else None
+        except Exception:
+            return None
+
+    # =========================================================================
+    # IMAGE-UPDATE / RETAG OPERATIONS  (Sprint 3 Phase 2, FEAT-013)
+    # =========================================================================
+
+    def _swap_image(self, name_or_id: str, new_tag: Optional[str]) -> Dict[str, Any]:
+        """
+        Pull ``repo:new_tag`` (or the current tag when None) and recreate the
+        container on it. An UpdateHistory row stores the old image ID, so
+        rollback works even when the tag has moved.
         """
         db_container = self._resolve_container_from_db(name_or_id)
         client = get_docker_client()
@@ -1233,131 +1282,37 @@ class ContainerManager:
 
         cfg = self._read_docker_recreate_config(old_docker.attrs)
         old_image_name = old_docker.attrs.get('Config', {}).get('Image', db_container.image_name)
+        repo, current_tag = old_image_name.rsplit(':', 1) if ':' in old_image_name else (old_image_name, 'latest')
+        tag = new_tag or current_tag
+        new_image_name = f"{repo}:{tag}"
+        old_image_id = old_docker.attrs.get('Image')
+        old_digest = self._image_digest(client, old_image_id) if old_image_id else None
 
-        repo, tag = old_image_name.rsplit(':', 1) if ':' in old_image_name else (old_image_name, 'latest')
-        logger.info(f"Pulling latest {old_image_name} for update…")
+        def fail(error: Exception, message: str):
+            self._record_update_history(db_container, old_image_name, new_image_name,
+                                        old_image_id=old_image_id, status='failed', error=str(error))
+            raise ContainerOperationError(message)
+
+        logger.info(f"Pulling {new_image_name} for {db_container.name}…")
         try:
             new_image_obj = client.images.pull(repo, tag=tag)
             new_digest = new_image_obj.attrs.get('RepoDigests', [None])[0]
         except APIError as e:
-            self._record_update_history(db_container, old_image_name, old_image_name, status='failed', error=str(e))
-            raise ContainerOperationError(f"Pull failed: {e.explanation}")
+            fail(e, f"Pull failed: {e.explanation}")
 
         try:
-            self._stop_and_remove_docker(old_docker, db_container.name)
+            new_docker = self._replace_container(client, old_docker, db_container.name, new_image_name, cfg)
         except ContainerOperationError as e:
-            self._record_update_history(db_container, old_image_name, old_image_name, status='failed', error=str(e))
-            raise
-
-        create_kwargs = self._build_recreate_kwargs(db_container.name, old_image_name, cfg)
-        try:
-            new_docker = client.containers.create(**create_kwargs)
-            new_docker.start()
-        except APIError as e:
-            self._record_update_history(db_container, old_image_name, old_image_name, status='failed', error=str(e))
-            raise ContainerOperationError(f"Failed to recreate container: {e.explanation}")
+            fail(e, str(e))
 
         new_docker.reload()
         self._sync_database_state(new_docker, db_container.environment)
-
-        old_digest_str = None
-        try:
-            old_digests = client.images.get(old_image_name).attrs.get('RepoDigests', [])
-            old_digest_str = old_digests[0] if old_digests else None
-        except Exception:
-            pass
         self._record_update_history(
-            db_container, old_image_name, old_image_name,
-            old_digest=old_digest_str, new_digest=new_digest, status='success'
+            db_container, old_image_name, new_image_name, old_image_id=old_image_id,
+            old_digest=old_digest, new_digest=new_digest, status='success'
         )
 
-        logger.info(f"Container '{db_container.name}' updated successfully")
-        return {
-            'container_id': new_docker.id,
-            'name': db_container.name,
-            'old_image': old_image_name,
-            'new_image': old_image_name,
-            'status': 'success',
-        }
-
-    # =========================================================================
-    # RETAG OPERATION  (FEAT-013)
-    # =========================================================================
-
-    @docker_operation
-    def retag_container(self, name_or_id: str, new_tag: str) -> Dict[str, Any]:
-        """
-        Change a managed container's image tag and recreate it.
-
-        The recreate flow is identical to update_container_image(): read live
-        config → pull new image → stop/remove → recreate → sync → history.
-        The only difference is that the pull target is ``repo:new_tag``
-        instead of the current ``repo:current_tag``.
-
-        An UpdateHistory record is written with old_image=repo:old_tag and
-        new_image=repo:new_tag, so the existing rollback flow works with
-        zero changes.
-
-        Args:
-            name_or_id: Container name or DB container_id.
-            new_tag: The tag to switch to (e.g. "1.29", "latest").
-
-        Returns:
-            dict: { container_id, name, old_image, new_image, status }
-
-        Raises:
-            ContainerNotFoundError | ContainerOperationError | ValidationError
-        """
-        db_container = self._resolve_container_from_db(name_or_id)
-        client = get_docker_client()
-
-        try:
-            old_docker = client.containers.get(db_container.container_id)
-        except NotFound:
-            raise ContainerNotFoundError(f"Container '{name_or_id}' not found in Docker daemon")
-
-        cfg = self._read_docker_recreate_config(old_docker.attrs)
-        old_image_name = old_docker.attrs.get('Config', {}).get('Image', db_container.image_name)
-        repo = old_image_name.rsplit(':', 1)[0] if ':' in old_image_name else old_image_name
-        new_image_name = f"{repo}:{new_tag}"
-
-        logger.info(f"Pulling {new_image_name} for retag…")
-        try:
-            new_image_obj = client.images.pull(repo, tag=new_tag)
-            new_digest = new_image_obj.attrs.get('RepoDigests', [None])[0]
-        except APIError as e:
-            self._record_update_history(db_container, old_image_name, new_image_name, status='failed', error=str(e))
-            raise ContainerOperationError(f"Pull failed: {e.explanation}")
-
-        try:
-            self._stop_and_remove_docker(old_docker, db_container.name)
-        except ContainerOperationError as e:
-            self._record_update_history(db_container, old_image_name, new_image_name, status='failed', error=str(e))
-            raise
-
-        create_kwargs = self._build_recreate_kwargs(db_container.name, new_image_name, cfg)
-        try:
-            new_docker = client.containers.create(**create_kwargs)
-            new_docker.start()
-        except APIError as e:
-            self._record_update_history(db_container, old_image_name, new_image_name, status='failed', error=str(e))
-            raise ContainerOperationError(f"Failed to recreate container: {e.explanation}")
-
-        new_docker.reload()
-        self._sync_database_state(new_docker, db_container.environment)
-
-        old_digest_str = None
-        try:
-            old_digests = client.images.get(old_image_name).attrs.get('RepoDigests', [])
-            old_digest_str = old_digests[0] if old_digests else None
-        except Exception:
-            pass
-        self._record_update_history(
-            db_container, old_image_name, new_image_name,
-            old_digest=old_digest_str, new_digest=new_digest, status='success'
-        )
-
-        logger.info(f"Container '{db_container.name}' retagged {old_image_name} → {new_image_name}")
+        logger.info(f"Container '{db_container.name}' now on {new_image_name} (was {old_image_name})")
         return {
             'container_id': new_docker.id,
             'name': db_container.name,
@@ -1365,6 +1320,34 @@ class ContainerManager:
             'new_image': new_image_name,
             'status': 'success',
         }
+
+    @docker_operation
+    def update_container_image(self, name_or_id: str) -> Dict[str, Any]:
+        """
+        Pull the latest image for a managed container's current tag and recreate it.
+
+        Returns:
+            dict with keys: container_id, name, old_image, new_image, status
+
+        Raises:
+            ContainerNotFoundError | ContainerOperationError | ValidationError
+        """
+        return self._swap_image(name_or_id, None)
+
+    @docker_operation
+    def retag_container(self, name_or_id: str, new_tag: str) -> Dict[str, Any]:
+        """
+        Change a managed container's image tag (e.g. "1.29", "latest") and recreate it.
+
+        Same flow as update_container_image(); only the pull target differs.
+
+        Returns:
+            dict: { container_id, name, old_image, new_image, status }
+
+        Raises:
+            ContainerNotFoundError | ContainerOperationError | ValidationError
+        """
+        return self._swap_image(name_or_id, new_tag)
 
     # =========================================================================
     # CONTAINER RECONFIGURE OPERATION  (Sprint 5 - FEATURE-003)
@@ -1384,57 +1367,31 @@ class ContainerManager:
         labels: Optional[Dict[str, str]] = None
     ) -> Dict[str, Any]:
         """
-        Recreate container with new configuration (Sprint 5 - FEATURE-003).
+        Recreate a container with new configuration (Sprint 5 - FEATURE-003).
 
-        This enables full container reconfiguration after creation - the most
-        requested feature for Portainer parity. Changes any configuration
-        aspect: ports, volumes, environment variables, networks, restart
-        policy, or resource limits.
-
-        Process:
-        1. Validate new configuration
-        2. Read current container config
-        3. Merge new config with existing (only override specified fields)
-        4. Stop and remove old container
-        5. Create new container with merged config
-        6. Start new container
-        7. Sync to database
-        8. Record in update history
+        Only the fields passed are overridden; the rest is read from the live
+        container. Docker cannot change these in place, so the container is
+        swapped via _replace_container() (old one restored if the swap fails).
 
         Args:
             name_or_id: Container name or ID
-            ports: New port mappings {"container_port/protocol": [{"HostPort": "host_port"}]}
-            volumes: New volume binds ["/host/path:/container/path:rw"]
-            environment: New environment variables {"KEY": "value"}
-            networks: New network names to connect to
-            restart_policy: New restart policy ("no", "always", "unless-stopped", "on-failure")
-            cpu_limit: New CPU limit in cores (e.g., 1.5 for 1.5 CPUs)
-            memory_limit: New memory limit in MB
-            labels: New labels dict
+            ports: {"container_port/protocol": [{"HostPort": "host_port"}]}
+            volumes: ["/host/path:/container/path:rw"]
+            environment: {"KEY": "value"}
+            networks: Network names to connect to
+            restart_policy: "no", "always", "unless-stopped" or "on-failure"
+            cpu_limit: CPU limit in cores (e.g. 1.5)
+            memory_limit: Memory limit in MB
+            labels: Labels to merge in
 
         Returns:
-            dict: {
-                'container_id': new container ID,
-                'name': container name,
-                'changes': list of changed fields,
-                'status': 'success'
-            }
+            dict: container_id, name, changes, old_container_id, status, message
 
         Raises:
-            ContainerNotFoundError: Container not found
-            ContainerOperationError: Recreation failed
-            ValidationError: Invalid configuration
-
-        Educational:
-            - Docker doesn't support in-place config updates
-            - Must stop/remove/recreate to change config
-            - Original container ID changes after recreation
-            - UpdateHistory enables rollback to previous config
+            ContainerNotFoundError | ContainerOperationError | ValidationError
 
         CLI Equivalent:
-            docker stop <container>
-            docker rm <container>
-            docker run [new config] <image>
+            docker stop <c> && docker rm <c> && docker run [new config] <image>
         """
         db_container = self._resolve_container_from_db(name_or_id)
         client = get_docker_client()
@@ -1444,44 +1401,17 @@ class ContainerManager:
         except NotFound:
             raise ContainerNotFoundError(f"Container '{name_or_id}' not found in Docker daemon")
 
-        original_cfg = self._read_docker_recreate_config(old_docker.attrs)
-        old_image = old_docker.attrs.get('Config', {}).get('Image', db_container.image_name)
-
-        # Merge overrides into a copy of current config
-        current_config = dict(original_cfg)
+        cfg = self._read_docker_recreate_config(old_docker.attrs)
+        image = old_docker.attrs.get('Config', {}).get('Image', db_container.image_name)
         changes = self._apply_recreate_overrides(
-            current_config, ports, volumes, environment,
-            networks, restart_policy, cpu_limit, memory_limit, labels
+            cfg, ports, volumes, environment, networks, restart_policy, cpu_limit, memory_limit, labels
         )
 
-        logger.info(f"Stopping and removing container '{db_container.name}' for reconfiguration")
-        self._stop_and_remove_docker(old_docker, db_container.name)
-
-        create_kwargs = self._build_recreate_kwargs(db_container.name, old_image, current_config)
-        logger.info(f"Creating container '{db_container.name}' with new configuration")
-        try:
-            new_docker = client.containers.create(**create_kwargs)
-            for network_name in current_config.get('networks', []):
-                if network_name != 'bridge':
-                    try:
-                        client.networks.get(network_name).connect(new_docker)
-                    except Exception as e:
-                        logger.warning(f"Failed to connect to network {network_name}: {e}")
-            new_docker.start()
-        except APIError as e:
-            logger.error(f"Failed to recreate container: {e.explanation}")
-            try:
-                rollback_kwargs = self._build_recreate_kwargs(db_container.name, old_image, original_cfg)
-                rb = client.containers.create(**rollback_kwargs)
-                rb.start()
-                logger.info("Rolled back to original configuration")
-            except Exception as rollback_error:
-                logger.error(f"Rollback failed: {rollback_error}")
-            raise ContainerOperationError(f"Failed to recreate container: {e.explanation}")
+        logger.info(f"Reconfiguring container '{db_container.name}': {', '.join(changes) or 'no changes'}")
+        new_docker = self._replace_container(client, old_docker, db_container.name, image, cfg)
 
         new_docker.reload()
         self._sync_database_state(new_docker, db_container.environment)
-        self._record_update_history(db_container, old_image, old_image, status='success')
 
         logger.info(f"Container '{db_container.name}' reconfigured successfully. Changes: {', '.join(changes)}")
         return {
@@ -1500,11 +1430,11 @@ class ContainerManager:
     @docker_operation
     def rollback_container(self, name_or_id: str) -> Dict[str, Any]:
         """
-        Rollback a container to the image it had before its last update.
+        Roll a container back to the image it had before its last update/retag.
 
-        Looks up the most recent successful UpdateHistory entry for this
-        container and recreates it with old_image.  The current container
-        is stopped and removed first (same as update flow).
+        Uses the old image ID saved in UpdateHistory, so it still works when a
+        tag such as ``latest`` has since moved to the new image: the old image
+        is re-tagged with its original name, then the container is recreated.
 
         Returns:
             dict with keys: container_id, name, rolled_back_to, status
@@ -1515,11 +1445,13 @@ class ContainerManager:
         from backend.models.update_history import UpdateHistory
 
         db_container = self._resolve_container_from_db(name_or_id)
+        # Reconfigure rows (same image, no saved ID) are not rollback targets.
         history = (
             self.db.query(UpdateHistory)
             .filter(UpdateHistory.container_name == db_container.name)
             .filter(UpdateHistory.status == 'success')
-            .order_by(UpdateHistory.updated_at.desc())
+            .filter(UpdateHistory.old_image_id.isnot(None) | (UpdateHistory.old_image != UpdateHistory.new_image))
+            .order_by(UpdateHistory.updated_at.desc(), UpdateHistory.id.desc())
             .first()
         )
         if not history:
@@ -1529,11 +1461,17 @@ class ContainerManager:
         client = get_docker_client()
 
         try:
-            client.images.get(target_image)
+            old_image_obj = client.images.get(history.old_image_id or target_image)
         except NotFound:
             raise ContainerOperationError(
                 f"Rollback image '{target_image}' no longer exists locally. Cannot roll back."
             )
+        # Point the original name back at the old image so the container keeps a readable image name.
+        repo, tag = target_image.rsplit(':', 1) if ':' in target_image else (target_image, 'latest')
+        try:
+            old_image_obj.tag(repo, tag)
+        except APIError as e:
+            raise ContainerOperationError(f"Could not restore tag '{target_image}': {e.explanation}")
 
         try:
             current_docker = client.containers.get(db_container.container_id)
@@ -1542,15 +1480,9 @@ class ContainerManager:
 
         cfg = self._read_docker_recreate_config(current_docker.attrs)
         current_image = current_docker.attrs.get('Config', {}).get('Image', db_container.image_name)
+        current_image_id = current_docker.attrs.get('Image')
 
-        self._stop_and_remove_docker(current_docker, db_container.name)
-
-        create_kwargs = self._build_recreate_kwargs(db_container.name, target_image, cfg)
-        try:
-            new_docker = client.containers.create(**create_kwargs)
-            new_docker.start()
-        except APIError as e:
-            raise ContainerOperationError(f"Rollback recreate failed: {e.explanation}")
+        new_docker = self._replace_container(client, current_docker, db_container.name, target_image, cfg)
 
         new_docker.reload()
         self._sync_database_state(new_docker, db_container.environment)
@@ -1558,7 +1490,7 @@ class ContainerManager:
         history.status = 'rolled_back'
         self.db.commit()
         self._record_update_history(
-            db_container, current_image, target_image,
+            db_container, current_image, target_image, old_image_id=current_image_id,
             old_digest=history.new_digest, new_digest=history.old_digest, status='success'
         )
 
@@ -1575,8 +1507,8 @@ class ContainerManager:
     # =========================================================================
 
     def _record_update_history(self, db_container, old_image: str, new_image: str,
-                               old_digest: str = None, new_digest: str = None,
-                               status: str = 'success', error: str = None):
+                               old_image_id: str = None, old_digest: str = None,
+                               new_digest: str = None, status: str = 'success', error: str = None):
         """Write a single UpdateHistory row."""
         from backend.models.update_history import UpdateHistory
         record = UpdateHistory(
@@ -1584,6 +1516,7 @@ class ContainerManager:
             container_name=db_container.name,
             old_image=old_image,
             new_image=new_image,
+            old_image_id=old_image_id,
             old_digest=old_digest,
             new_digest=new_digest,
             status=status,
@@ -1663,8 +1596,8 @@ class ContainerManager:
         
         # Update database state
         container.state = 'removed'
-        container.stopped_at = datetime.now(timezone.utc)
-        container.updated_at = datetime.now(timezone.utc)
+        container.stopped_at = utcnow()
+        container.updated_at = utcnow()
         self.db.commit()
         
         logger.info(f"Container deletion complete: {name_or_id}")
@@ -1726,8 +1659,8 @@ class ContainerManager:
             
             # Update database
             container.state = 'running'
-            container.started_at = datetime.now(timezone.utc)
-            container.updated_at = datetime.now(timezone.utc)
+            container.started_at = utcnow()
+            container.updated_at = utcnow()
             self.db.commit()
             
             # Sync and return state
@@ -1791,8 +1724,8 @@ class ContainerManager:
             
             # Update database
             container.state = 'exited'
-            container.stopped_at = datetime.now(timezone.utc)
-            container.updated_at = datetime.now(timezone.utc)
+            container.stopped_at = utcnow()
+            container.updated_at = utcnow()
             self.db.commit()
             
             # Sync and return state
@@ -1857,8 +1790,8 @@ class ContainerManager:
             
             # Update database
             container.state = 'running'
-            container.started_at = datetime.now(timezone.utc)
-            container.updated_at = datetime.now(timezone.utc)
+            container.started_at = utcnow()
+            container.updated_at = utcnow()
             self.db.commit()
             
             # Sync and return state

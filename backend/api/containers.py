@@ -10,10 +10,8 @@ RESTful API endpoints for container management with:
 - Hardware-aware validation
 
 Authentication Note:
-    The @require_auth(api=True) decorators are currently commented out for 
-    unit testing purposes. Authentication will be properly integrated when
-    the blueprint is registered in app.py with before_request handlers or
-    by uncommenting the decorators after testing is complete.
+    Login is enforced for every /api/* route by the before_request hook in
+    app.py (enforce_login_and_password_change), not per route.
 
 Endpoints:
     POST   /api/containers              Create container
@@ -278,7 +276,6 @@ def _validate_environment_value(environment) -> None:
 # =============================================================================
 
 @containers_bp.route('', methods=['POST'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 @mutation_limit
 def create_container():
     """
@@ -437,7 +434,6 @@ def create_container():
 
 
 @containers_bp.route('', methods=['GET'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 def list_containers():
     """
     List containers with optional filtering.
@@ -568,7 +564,6 @@ def list_containers():
 
 
 @containers_bp.route('/<container_id>', methods=['GET'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 def get_container(container_id: str):
     """
     Get detailed information about a specific container.
@@ -662,7 +657,6 @@ def get_container(container_id: str):
 
 
 @containers_bp.route('/<name_or_id>/health', methods=['GET'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 def get_container_health(name_or_id: str):
     """
     Get container health status (non-blocking, async polling).
@@ -754,7 +748,6 @@ def get_container_health(name_or_id: str):
 
 
 @containers_bp.route('/<container_id>', methods=['PATCH'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 @mutation_limit
 def update_container(container_id: str):
     """
@@ -885,7 +878,6 @@ def update_container(container_id: str):
 
 
 @containers_bp.route('/<container_id>', methods=['DELETE'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 @mutation_limit
 def delete_container(container_id: str):
     """
@@ -994,7 +986,6 @@ def delete_container(container_id: str):
 # =============================================================================
 
 @containers_bp.route('/<container_id>/start', methods=['POST'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 @mutation_limit
 def start_container(container_id: str):
     """
@@ -1087,7 +1078,6 @@ def start_container(container_id: str):
 
 
 @containers_bp.route('/<container_id>/stop', methods=['POST'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 @mutation_limit
 def stop_container(container_id: str):
     """
@@ -1133,7 +1123,7 @@ def stop_container(container_id: str):
         - Stopped containers can be started again
     """
     try:
-        timeout = (request.json or {}).get('timeout', 10)
+        timeout = request.args.get('timeout', 10)
         try:
             timeout = int(timeout)
             if timeout < 0:
@@ -1195,7 +1185,6 @@ def stop_container(container_id: str):
 
 
 @containers_bp.route('/<container_id>/restart', methods=['POST'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 @mutation_limit
 def restart_container(container_id: str):
     """
@@ -1241,7 +1230,7 @@ def restart_container(container_id: str):
         - Works on both running and stopped containers
     """
     try:
-        timeout = (request.json or {}).get('timeout', 10)
+        timeout = request.args.get('timeout', 10)
         try:
             timeout = int(timeout)
             if timeout < 0:
@@ -1346,7 +1335,6 @@ def _build_log_cli_command(container_name: str, tail: str, tail_int: Optional[in
 
 
 @containers_bp.route('/<container_id>/logs', methods=['GET'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 def get_container_logs(container_id: str):
     """
     Get container logs with optional filtering.
@@ -1414,7 +1402,6 @@ def get_container_logs(container_id: str):
 
 
 @containers_bp.route('/<container_id>/update', methods=['POST'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 @mutation_limit
 def update_container_image(container_id: str):
     """
@@ -1493,7 +1480,6 @@ def update_container_image(container_id: str):
 
 
 @containers_bp.route('/<container_id>/rollback', methods=['POST'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 @mutation_limit
 def rollback_container(container_id: str):
     """
@@ -1569,7 +1555,6 @@ def rollback_container(container_id: str):
 
 
 @containers_bp.route('/<container_id>/retag', methods=['POST'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 @mutation_limit
 def retag_container(container_id: str):
     """
@@ -1657,7 +1642,6 @@ def retag_container(container_id: str):
 
 
 @containers_bp.route('/<container_id>/recreate', methods=['POST'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 @mutation_limit
 def recreate_container(container_id: str):
     """
@@ -1781,7 +1765,6 @@ def recreate_container(container_id: str):
 
 
 @containers_bp.route('/update-all', methods=['POST'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 @mutation_limit
 def update_all_containers():
     """
@@ -1868,7 +1851,6 @@ def update_all_containers():
 
 
 @containers_bp.route('/<container_id>/history', methods=['GET'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 def get_container_history(container_id: str):
     """
     Get update/rollback history for a container.
@@ -1922,7 +1904,6 @@ def get_container_history(container_id: str):
 
 
 @containers_bp.route('/sync', methods=['POST'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 def sync_containers():
     """
     Sync managed containers from Docker back into the database.
@@ -1968,7 +1949,6 @@ def sync_containers():
 
 
 @containers_bp.route('/<container_id>/import', methods=['POST'])
-# @require_auth(api=True)  # TODO: Re-enable when integrated in app.py
 @mutation_limit
 def import_container(container_id: str):
     """

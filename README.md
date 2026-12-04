@@ -100,7 +100,6 @@ docker run -d \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v dockermate_data:/app/data \
   -v dockermate_certs:/app/certs \
-  -e DOCKERMATE_SSL_MODE=self-signed \
   dockermate/dockermate:latest
 
 # Access at https://your-server-ip:5000

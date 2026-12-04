@@ -16,7 +16,7 @@ Design decisions:
 
 from sqlalchemy import Column, Integer, String, DateTime, Boolean, Text
 from sqlalchemy.sql import func
-from .database import Base
+from .database import Base, utcnow
 
 
 class SSLCertificate(Base):
@@ -89,8 +89,7 @@ class SSLCertificate(Base):
         if not self.expires_at:
             return None
         
-        from datetime import datetime, timezone
-        delta = self.expires_at - datetime.now(timezone.utc)
+        delta = self.expires_at - utcnow()
         return delta.days
     
     def needs_renewal(self, days_before=30):

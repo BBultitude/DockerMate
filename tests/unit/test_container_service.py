@@ -486,7 +486,7 @@ class TestGetContainerLogs:
         mock_get_client.return_value = mock_client
         
         # Execute
-        _ = = service.get_container_logs('test-container', since='2024-01-01T00:00:00Z')
+        _ = service.get_container_logs('test-container', since='2024-01-01T00:00:00Z')
         
         # Verify
         mock_container.logs.assert_called_once_with(

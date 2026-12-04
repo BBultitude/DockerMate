@@ -25,6 +25,7 @@ import pytest
 import json
 import time
 from datetime import datetime, timedelta, timezone
+from backend.models.database import utcnow
 from flask import Flask
 from backend.auth.middleware import require_auth, is_authenticated, get_current_session_info
 from backend.auth.session_manager import SessionManager
@@ -50,7 +51,7 @@ class TestRequireAuthDecorator:
         token = SessionManager.create_session()
         
         # Set cookie
-        client.set_cookie('session', token)
+        client.set_cookie('auth_session', token)
         
         # Access protected page
         response = client.get('/protected-page')
@@ -61,7 +62,7 @@ class TestRequireAuthDecorator:
     def test_protected_page_with_invalid_token(self, client, db_setup):
         """Test accessing protected page with invalid token"""
         # Set invalid cookie
-        client.set_cookie('session', 'invalid_token_12345')
+        client.set_cookie('auth_session', 'invalid_token_12345')
         
         response = client.get('/protected-page')
         
@@ -76,12 +77,12 @@ class TestRequireAuthDecorator:
         
         db = SessionLocal()
         session = db.query(SessionModel).first()
-        session.expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
+        session.expires_at = utcnow() - timedelta(hours=1)
         db.commit()
         db.close()
         
         # Set expired session cookie
-        client.set_cookie('session', token)
+        client.set_cookie('auth_session', token)
         
         response = client.get('/protected-page')
         
@@ -108,7 +109,7 @@ class TestRequireAuthAPIDecorator:
         token = SessionManager.create_session()
         
         # Set cookie
-        client.set_cookie('session', token)
+        client.set_cookie('auth_session', token)
         
         response = client.get('/protected-api')
         
@@ -118,7 +119,7 @@ class TestRequireAuthAPIDecorator:
     
     def test_protected_api_with_invalid_token(self, client, db_setup):
         """Test accessing protected API with invalid token"""
-        client.set_cookie('session', 'invalid_token')
+        client.set_cookie('auth_session', 'invalid_token')
         
         response = client.get('/protected-api')
         
@@ -134,7 +135,7 @@ class TestIsAuthenticated:
     def test_is_authenticated_with_valid_session(self, client, db_setup):
         """Test is_authenticated returns True with valid session"""
         token = SessionManager.create_session()
-        client.set_cookie('session', token)
+        client.set_cookie('auth_session', token)
         
         response = client.get('/check-status')
         
@@ -143,7 +144,7 @@ class TestIsAuthenticated:
     
     def test_is_authenticated_with_invalid_token(self, client, db_setup):
         """Test is_authenticated returns False with invalid token"""
-        client.set_cookie('session', 'invalid_token')
+        client.set_cookie('auth_session', 'invalid_token')
         
         response = client.get('/check-status')
         
@@ -164,7 +165,7 @@ class TestGetCurrentSessionInfo:
             ip_address=ip_address
         )
         
-        client.set_cookie('session', token)
+        client.set_cookie('auth_session', token)
         
         response = client.get('/session-info')
         
@@ -210,7 +211,7 @@ class TestMiddlewareEdgeCases:
         
         # With auth - should work
         token = SessionManager.create_session()
-        client.set_cookie('session', token)
+        client.set_cookie('auth_session', token)
         response = client.get('/multi-protected')
         assert response.status_code == 200
     
@@ -242,7 +243,7 @@ class TestMiddlewareEdgeCases:
         time.sleep(0.1)
         
         # Access protected route
-        client.set_cookie('session', token)
+        client.set_cookie('auth_session', token)
         client.get('/protected-page')
         
         # Check last_accessed was updated

@@ -20,17 +20,15 @@ Security Notes:
 
 import secrets
 import hashlib
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Optional
-from backend.models.database import SessionLocal
+from backend.models.database import SessionLocal, utcnow
+from config import Config
 from backend.models.session import Session as SessionModel
 
 
 class SessionManager:
     """Session management for single-user home lab"""
-    
-    SESSION_EXPIRY_DEFAULT = timedelta(hours=8)
-    SESSION_EXPIRY_REMEMBER = timedelta(days=7)
     
     @staticmethod
     def create_session(remember_me: bool = False, 
@@ -44,11 +42,11 @@ class SessionManager:
         # Generate secure token
         session_token = secrets.token_hex(32)  # 256 bits
         
-        # Set expiry
-        if remember_me:
-            expires_at = datetime.now(timezone.utc) + SessionManager.SESSION_EXPIRY_REMEMBER
-        else:
-            expires_at = datetime.now(timezone.utc) + SessionManager.SESSION_EXPIRY_DEFAULT
+        # Set expiry (DOCKERMATE_SESSION_EXPIRY / DOCKERMATE_REMEMBER_ME_EXPIRY)
+        seconds = (Config.get_remember_me_expiry_seconds() if remember_me
+                   else Config.get_session_expiry_seconds())
+        now = utcnow()
+        expires_at = now + timedelta(seconds=seconds)
         
         # Hash token before storing
         token_hash = SessionManager._hash_token(session_token)
@@ -63,6 +61,8 @@ class SessionManager:
                 ip_address=ip_address
             )
             db.add(session)
+            # Drop expired sessions so the table doesn't grow forever
+            db.query(SessionModel).filter(SessionModel.expires_at < now).delete()
             db.commit()
         finally:
             db.close()
@@ -85,13 +85,13 @@ class SessionManager:
                 return False
             
             # Check expiry
-            if session.expires_at < datetime.now(timezone.utc):
+            if session.expires_at < utcnow():
                 db.delete(session)
                 db.commit()
                 return False
             
             # Update last accessed
-            session.last_accessed = datetime.now(timezone.utc)
+            session.last_accessed = utcnow()
             db.commit()
             
             return True
@@ -165,7 +165,7 @@ class SessionManager:
                 return None
             
             # Check if expired
-            if session.expires_at < datetime.now(timezone.utc):
+            if session.expires_at < utcnow():
                 return None
             
             return {
@@ -281,7 +281,7 @@ class SessionManager:
         try:
             # Get only non-expired sessions
             sessions = db.query(SessionModel).filter(
-                SessionModel.expires_at > datetime.now(timezone.utc)
+                SessionModel.expires_at > utcnow()
             ).order_by(SessionModel.created_at.desc()).all()
             
             result = []

@@ -28,13 +28,14 @@ Design Philosophy:
 - Educational comments for learning
 """
 
-from flask import Blueprint, request, jsonify, make_response, redirect, current_app
+from flask import Blueprint, request, jsonify, make_response
 from backend.models.database import SessionLocal
 from backend.models.user import User
 from backend.models.session import Session as SessionModel
 from backend.auth.password_manager import PasswordManager
 from backend.auth.session_manager import SessionManager
 from backend.extensions import limiter
+from config import Config
 from datetime import datetime, timezone
 import logging
 
@@ -156,7 +157,7 @@ def login():
             
             # If password change is forced, redirect to password change
             if user.force_password_change:
-                response_data["redirect"] = "/change-password"
+                response_data["redirect"] = "/settings?force=1"
                 response_data["message"] = "Please change your password"
             
             response = make_response(jsonify(response_data))
@@ -165,14 +166,14 @@ def login():
             # httpOnly: JavaScript cannot access (XSS protection)
             # secure: HTTPS only (no plain HTTP)
             # samesite: Strict CSRF protection
-            max_age = 604800 if remember_me else 28800  # 7 days or 8 hours
-            secure_cookie = current_app.config.get('DOCKERMATE_SSL_MODE', 'self-signed') != 'disabled'
+            max_age = (Config.get_remember_me_expiry_seconds() if remember_me
+                       else Config.get_session_expiry_seconds())
 
             response.set_cookie(
                 _SESSION_COOKIE,
                 session_token,
                 httponly=True,
-                secure=secure_cookie,
+                secure=True,  # the app always serves HTTPS
                 samesite='Strict',
                 path='/',
                 max_age=max_age
@@ -223,8 +224,7 @@ def logout():
             "message": "Logged out successfully",
             "redirect": "/login"
         }))
-        secure_cookie = current_app.config.get('DOCKERMATE_SSL_MODE', 'self-signed') != 'disabled'  # NOSONAR
-        response.set_cookie(_SESSION_COOKIE, '', expires=0, httponly=True, secure=secure_cookie, samesite='Strict')
+        response.set_cookie(_SESSION_COOKIE, '', expires=0, httponly=True, secure=True, samesite='Strict')
         return response
 
     except Exception as e:

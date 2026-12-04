@@ -25,8 +25,7 @@ WORKDIR /app
 COPY requirements.txt .
 
 # Install Python packages
-RUN pip install --no-cache-dir -r requirements.txt && \
-    pip install --no-cache-dir certbot
+RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy application code (.dockerignore excludes secrets, .git, .env, certs, etc.)
 COPY --chown=dockermate:dockermate --chmod=755 . .

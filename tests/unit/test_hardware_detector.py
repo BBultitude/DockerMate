@@ -258,7 +258,7 @@ class TestUpdateHostConfig:
         mock_db = MagicMock()
         mock_config = MagicMock()
         
-        _ = = update_host_config(mock_db, mock_config)
+        _ = update_host_config(mock_db, mock_config)
         
         # Verify all fields were set
         assert mock_config.profile_name == 'MEDIUM_SERVER'

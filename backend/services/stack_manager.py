@@ -19,6 +19,7 @@ Design:
 - Track all created resources for cleanup
 """
 
+import re
 import yaml
 import os
 import json
@@ -220,6 +221,10 @@ class StackManager:
         """
         # Sanitize name for Docker compatibility
         name = self._sanitize_name(name)
+
+        # The name becomes a folder under STACKS_DIR: reject '', '..', '.hidden'
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', name):
+            raise ValidationError("Stack name must start with a letter or digit and use only letters, digits, '_', '.' or '-'")
 
         # Validate name
         if self.db.query(Stack).filter(Stack.name == name).first():
