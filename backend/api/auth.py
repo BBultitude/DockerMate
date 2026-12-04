@@ -48,7 +48,7 @@ _MSG_INTERNAL_ERROR = "Internal server error"
 
 
 @auth_bp.route('/login', methods=['POST'])
-@limiter.limit("5 per 15 minutes")
+@limiter.limit("5 per 15 minutes", deduct_when=lambda response: response.status_code == 401)  # only failed logins count
 def login():
     """
     Login endpoint - authenticate user and create session

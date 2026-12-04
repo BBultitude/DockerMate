@@ -40,9 +40,9 @@ CLAUDE.md
 Handoff.md
 
 # DockerMate specific
-data/*.db
-data/*.db-*
-data/backups/
+# Never bake runtime state (DB, TLS key, secret_key, backups) into an image
+data/*
+!data/.gitkeep
 certs/*
 
 # Documentation (not needed in container)

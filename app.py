@@ -111,6 +111,7 @@ app.register_blueprint(converter_bp)
 
 # Import and initialise rate limiter (Sprint 5 — SEC-001)
 from backend.extensions import limiter
+app.config['RATELIMIT_HEADERS_ENABLED'] = True  # Retry-After / X-RateLimit-* on 429
 limiter.init_app(app)
 
 # Import and initialise CSRF protection (Sprint 5 — SECURITY-003)
@@ -143,13 +144,13 @@ def create_ssl_context():
     Home Lab Notes:
     - Self-signed certificates are acceptable for home labs
     - Browser will show warning (one-time security exception needed)
-    - For public-facing deployments, use Let's Encrypt instead
+    - DockerMate is not meant to be internet-facing
     """
     cert_path = os.path.join(Config.SSL_DIR, 'cert.pem')
     key_path = os.path.join(Config.SSL_DIR, 'key.pem')
     
-    # Generate cert if doesn't exist
-    if not os.path.exists(cert_path):
+    # Generate if missing, expiring soon, or the host IP changed
+    if CertificateManager.needs_regeneration(cert_path):
         logger.info("Generating self-signed certificate...")
         try:
             CertificateManager.generate_self_signed_cert()
@@ -164,7 +165,7 @@ def create_ssl_context():
     return context
 
 
-_PUBLIC_API_PREFIXES = ('/api/auth/', '/api/health')
+_PUBLIC_API_PATHS = ('/api/health',)
 
 
 def _must_change_password() -> bool:
@@ -194,7 +195,7 @@ def enforce_login_and_password_change():
         return None
 
     is_api = path.startswith('/api/')
-    if is_api and path.startswith(_PUBLIC_API_PREFIXES):
+    if is_api and (path.startswith('/api/auth/') or path in _PUBLIC_API_PATHS):
         return None
 
     token = request.cookies.get('auth_session')
@@ -357,6 +358,7 @@ def login_page():
 
 
 @app.route('/setup', methods=['GET', 'POST'])  # NOSONAR
+@limiter.limit("10 per 15 minutes", methods=["POST"])
 def setup_page():
     """
     Initial setup page
@@ -381,6 +383,12 @@ def setup_page():
             return jsonify({
                 'success': False,
                 'errors': ['Password is required']
+            }), 400
+
+        if password != data.get('confirm_password'):
+            return jsonify({
+                'success': False,
+                'errors': ['Passwords do not match']
             }), 400
 
         # Validate password strength

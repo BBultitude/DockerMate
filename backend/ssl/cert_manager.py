@@ -640,6 +640,22 @@ class CertificateManager:
             }
     
     @staticmethod
+    def needs_regeneration(cert_path: str, renew_days: int = 30) -> bool:
+        """True if the cert is missing/unreadable, expires within renew_days,
+        or lacks a host IP we would add today (e.g. the host's IP changed)."""
+        try:
+            with open(cert_path, 'rb') as f:
+                cert = x509.load_pem_x509_certificate(f.read(), default_backend())
+            if cert.not_valid_after_utc - datetime.now(timezone.utc) < timedelta(days=renew_days):
+                return True
+            san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+            have = {str(ip) for ip in san.get_values_for_type(x509.IPAddress)}
+            return not set(_detect_host_ips()) <= have
+        except Exception as e:
+            logger.warning(f"Certificate check failed, regenerating: {e}")
+            return True
+
+    @staticmethod
     def get_certificate_info(cert_path: str) -> Optional[Dict[str, any]]:
         """
         Extract information from a certificate file

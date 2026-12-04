@@ -2724,7 +2724,7 @@ function containersComponent() {
             }
             if (this.reconfigureModal.restartPolicy) payload.restart_policy = this.reconfigureModal.restartPolicy;
             if (this.reconfigureModal.cpuLimit) payload.cpu_limit = Number.parseFloat(this.reconfigureModal.cpuLimit);
-            if (this.reconfigureModal.memoryLimit) payload.memory_limit = Number.parseInt(this.reconfigureModal.memoryLimit);
+            if (this.reconfigureModal.memoryLimit) payload.memory_limit = Number.parseInt(this.reconfigureModal.memoryLimit) * 1024 * 1024;  // field is in MB, API takes bytes
             return payload;
         },
 

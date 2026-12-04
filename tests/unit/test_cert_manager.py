@@ -281,3 +281,22 @@ class TestCertificateFileNaming:
         
         assert os.path.dirname(result['cert_path']) == temp_ssl_dir
         assert os.path.dirname(result['key_path']) == temp_ssl_dir
+
+
+class TestNeedsRegeneration:
+    """create_ssl_context() uses this to renew or re-issue the self-signed cert."""
+
+    def test_missing_cert_needs_regeneration(self, tmp_path):
+        assert CertificateManager.needs_regeneration(str(tmp_path / "nope.pem")) is True
+
+    def test_fresh_cert_is_kept_until_host_ip_changes(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("DOCKERMATE_HOST_IP", "10.1.2.3")
+        result = CertificateManager.generate_self_signed_cert(output_dir=str(tmp_path))
+        assert CertificateManager.needs_regeneration(result['cert_path']) is False
+
+        monkeypatch.setenv("DOCKERMATE_HOST_IP", "10.9.9.9")  # host moved
+        assert CertificateManager.needs_regeneration(result['cert_path']) is True
+
+    def test_cert_expiring_soon_needs_regeneration(self, tmp_path):
+        result = CertificateManager.generate_self_signed_cert(output_dir=str(tmp_path))
+        assert CertificateManager.needs_regeneration(result['cert_path'], renew_days=10_000) is True

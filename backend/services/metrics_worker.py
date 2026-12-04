@@ -28,7 +28,6 @@ Educational Notes:
 import threading
 import time
 import logging
-import random
 from backend.services.health_collector import HealthCollector
 from backend.models.database import SessionLocal
 
@@ -48,6 +47,7 @@ class MetricsWorker:
         self.collector = HealthCollector()
         self.running = False
         self.thread = None
+        self._last_cleanup = None  # time.monotonic() of the last metrics cleanup
 
     def start(self):
         """Start the background metrics collection thread"""
@@ -93,7 +93,8 @@ class MetricsWorker:
             self.collector.collect_container_metrics(db)
         except Exception as e:
             logger.error(f"Error collecting container metrics: {e}")
-        if random.random() < (1.0 / 1440):  # nosonar(python:S2245)
+        if self._last_cleanup is None or time.monotonic() - self._last_cleanup > 86400:  # at start, then daily
+            self._last_cleanup = time.monotonic()
             try:
                 logger.info("Running daily metrics cleanup...")
                 self.collector.cleanup_old_metrics(db, retention_days=7)

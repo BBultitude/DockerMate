@@ -656,9 +656,9 @@ class TestDeleteContainer:
         # Try to delete without force
         manager = ContainerManager(db=db_session)
         
-        with pytest.raises(ContainerOperationError) as exc:
+        with pytest.raises(ValidationError) as exc:  # user error -> API answers 400, not 500
             manager.delete_container('test-nginx', force=False)
-        
+
         assert 'running' in str(exc.value).lower()
         assert 'force' in str(exc.value).lower()
     

@@ -44,6 +44,21 @@
                     Minimum 12 characters. Must include uppercase, lowercase, and digit.
                 </p>
             </div>
+
+            <div>
+                <label for="confirm-password" class="block text-sm font-medium text-slate-300">
+                    Confirm Password
+                </label>
+                <input
+                    type="password"
+                    id="confirm-password"
+                    x-model="confirmPassword"
+                    required
+                    class="mt-1 block w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded-md text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    placeholder="Type it again"
+                    :disabled="loading"
+                >
+            </div>
             
             <!-- Password Requirements -->
             <div class="bg-slate-700/50 p-4 rounded text-sm">
@@ -82,12 +97,17 @@
 function setupPage() {
     return {
         password: '',
+        confirmPassword: '',
         loading: false,
         errors: [],
         success: false,
         
         async submitSetup() {
             this.errors = [];
+            if (this.password !== this.confirmPassword) {
+                this.errors = ['Passwords do not match'];
+                return;
+            }
             this.loading = true;
             
             try {
@@ -98,7 +118,8 @@ function setupPage() {
                         ...getCSRFHeaders()
                     },
                     body: JSON.stringify({
-                        password: this.password
+                        password: this.password,
+                        confirm_password: this.confirmPassword
                     })
                 });
                 

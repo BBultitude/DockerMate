@@ -220,7 +220,7 @@ def _check_exit_code(container, result_list):
         return
     try:
         container.reload()
-        if container.attrs.get('State', {}).get('ExitCode', 0) != 0:
+        if container.attrs.get('State', {}).get('ExitCode', 0) not in (0, 137, 143):  # 137/143 = docker stop
             result_list.append(container.name.lstrip('/'))
     except Exception:
         pass
@@ -512,7 +512,7 @@ def get_health_metrics():
 
     try:
         # Parse query parameters
-        hours = min(int(request.args.get('hours', 24)), 168)  # Max 7 days
+        hours = max(1, min(request.args.get('hours', 24, type=int), 168))  # 1h to 7 days; bad input -> 24
         interval = request.args.get('interval', '5min')
 
         # Map interval to minutes
@@ -628,7 +628,7 @@ def get_container_health(container_id):
     from backend.models.container_health import ContainerHealth
 
     try:
-        hours = min(int(request.args.get('hours', 24)), 168)  # Max 7 days
+        hours = max(1, min(request.args.get('hours', 24, type=int), 168))  # 1h to 7 days; bad input -> 24
 
         db = SessionLocal()
         cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)

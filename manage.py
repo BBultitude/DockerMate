@@ -123,6 +123,12 @@ def reset_password():
             db.commit()
             logger.info("Password reset via CLI (new password)")
             print("\n  ✓  Password reset successfully.\n")
+
+        # A reset must log out everyone, or a stolen cookie keeps working
+        from backend.models.session import Session as SessionModel
+        revoked = db.query(SessionModel).delete()
+        db.commit()
+        print(f"  ✓  Signed out {revoked} existing session(s).\n")
     finally:
         db.close()
 

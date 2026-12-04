@@ -243,15 +243,16 @@ class ContainerManager:
             cfg['restart_name'] = restart_policy
             changes.append('restart_policy')
         if cpu_limit is not None:
-            if cpu_limit <= 0 or cpu_limit > 64:
-                raise ValidationError("CPU limit must be between 0 and 64 cores")
+            if cpu_limit <= 0:
+                raise ValidationError("CPU limit must be greater than 0")
             cfg['nano_cpus'] = int(cpu_limit * 1_000_000_000)
             changes.append('cpu_limit')
         if memory_limit is not None:
             if memory_limit <= 0:
                 raise ValidationError("Memory limit must be positive")
-            cfg['memory'] = memory_limit * 1024 * 1024
+            cfg['memory'] = memory_limit  # bytes, same unit as create_container
             changes.append('memory_limit')
+        self._check_hardware_limits(cpu_limit, memory_limit)  # against this host's cores/RAM
         if labels is not None:
             cfg['labels'].update(labels)
             changes.append('labels')
@@ -434,6 +435,7 @@ class ContainerManager:
         if auto_start:
             try:
                 docker_container.start()
+                docker_container.reload()  # so the synced state/ports are the running ones
                 logger.info(f"Container started: {name}")
             except APIError as e:
                 logger.error(f"Failed to start container {name}: {e}")
@@ -1381,7 +1383,7 @@ class ContainerManager:
             networks: Network names to connect to
             restart_policy: "no", "always", "unless-stopped" or "on-failure"
             cpu_limit: CPU limit in cores (e.g. 1.5)
-            memory_limit: Memory limit in MB
+            memory_limit: Memory limit in bytes
             labels: Labels to merge in
 
         Returns:
@@ -1576,7 +1578,7 @@ class ContainerManager:
             
             # Check if running (safety check)
             if docker_container.status == 'running' and not force:
-                raise ContainerOperationError(
+                raise ValidationError(
                     f"Container '{name_or_id}' is running. "
                     f"Stop it first or use force=True"
                 )

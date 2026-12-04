@@ -1655,7 +1655,7 @@ def recreate_container(container_id: str):
         "networks": ["network1", "network2"],  // optional
         "restart_policy": "always",  // optional
         "cpu_limit": 1.5,  // optional (in cores)
-        "memory_limit": 512,  // optional (in MB)
+        "memory_limit": 536870912,  // optional (in bytes, same as create)
         "labels": {"key": "value"}  // optional
     }
 

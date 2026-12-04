@@ -7,7 +7,7 @@ A lightweight, intelligent Docker management tool designed specifically for home
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![Docker](https://img.shields.io/badge/docker-20.10+-blue.svg)](https://www.docker.com/)
-[![Version](https://img.shields.io/badge/version-1.0.0--rc1-green.svg)](PROJECT_STATUS.md)
+[![Version](https://img.shields.io/badge/version-1.0.0--RC2-green.svg)](PROJECT_STATUS.md)
 
 ---
 
@@ -78,17 +78,22 @@ DockerMate is a **home lab focused** Docker management tool designed for:
 git clone https://github.com/BBultitude/DockerMate.git
 cd DockerMate
 
-# Start DockerMate (development mode with HTTPS)
-docker-compose -f docker-compose.dev.yml up -d
+# The container needs your host's docker group to open the Docker socket
+export DOCKER_GID=$(getent group docker | cut -d: -f3)
 
-# Access at https://localhost:5000
+# Build and start DockerMate (HTTPS, self-signed certificate)
+docker compose up -d --build
+
+# Access at https://localhost:5000 and create the admin account on the setup page
 # (Accept self-signed certificate warning on first visit)
 
 # View logs
-docker-compose -f docker-compose.dev.yml logs -f
+docker compose logs -f
 
 # Stop
-docker-compose -f docker-compose.dev.yml down
+docker compose down
+
+# (docker-compose.dev.yml is the live-reload development setup, not for normal use)
 ```
 
 #### Option 2: Docker Run (Production)
@@ -96,10 +101,11 @@ docker-compose -f docker-compose.dev.yml down
 ```bash
 docker run -d \
   --name dockermate \
+  --restart unless-stopped \
+  --group-add $(getent group docker | cut -d: -f3) \
   -p 5000:5000 \
-  -v /var/run/docker.sock:/var/run/docker.sock:ro \
+  -v /var/run/docker.sock:/var/run/docker.sock \
   -v dockermate_data:/app/data \
-  -v dockermate_certs:/app/certs \
   dockermate/dockermate:latest
 
 # Access at https://your-server-ip:5000
@@ -195,14 +201,14 @@ python manage.py reset-password --temp
 
 ✅ **What's Protected:**
 - HTTPS/TLS 1.2+ encryption on all traffic
-- All UI routes require authentication (`@require_auth()`)
+- Every page and every `/api/*` route requires a login (only `/api/auth/*` and `/api/health` are open)
 - CSRF tokens on all mutation operations (21 endpoints)
 - Rate limiting: Login (5/15min), Mutations (30/min)
 - Secure session cookies (httpOnly, Secure, SameSite=Strict)
 - Bcrypt password hashing (work factor 12)
 
 ⚠️ **Design Trade-offs:**
-- API endpoints trust same-origin requests (no token auth)
+- The Docker socket gives DockerMate root-equivalent power over the host (`:ro` on the socket does not limit this)
 - Single-user assumption (no RBAC or multi-tenancy)
 - Network perimeter is primary defense layer
 
@@ -228,16 +234,15 @@ For enterprise security, use **Portainer Business Edition** or fork DockerMate t
 - **[DESIGN-v2.md](DESIGN-v2.md)** - Complete technical design specification
 - **[INSTRUCTIONS.md](INSTRUCTIONS.md)** - AI agent workflow and development guidelines
 - **[DOCKER_COMPOSE_GUIDE.md](DOCKER_COMPOSE_GUIDE.md)** - Docker Compose syntax reference
-- **[DOCKER_COMPOSE_QUICKREF.md](DOCKER_COMPOSE_QUICKREF.md)** - Quick reference guide
 - **[docs/STORAGE_CONFIGURATION.md](docs/STORAGE_CONFIGURATION.md)** - Customizing data storage paths
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** - How to contribute to the project
-- **[KNOWN_ISSUES.md](KNOWN_ISSUES.md)** - Issue tracking and known bugs
+- **[ISSUES.md](ISSUES.md)** - Issue tracking and known bugs
 
 ---
 
 ## 🏗️ Project Status
 
-**Current Version:** v1.0.0-rc1 (Release Candidate 1)
+**Current Version:** v1.0.0-RC2 (Release Candidate 2)
 **Last Updated:** February 6, 2026
 **Overall Completion:** ~85%
 
@@ -452,7 +457,7 @@ This project is licensed under the **MIT License** - see [LICENSE](LICENSE) file
 ## 🏅 Project Stats
 
 - **Lines of Code**: ~15,000 (Python + JavaScript + HTML)
-- **Test Coverage**: 78% (targeting 90%+ for v1.0)
+- **Test Coverage**: ~39% of `backend/` (measured Dec 2026; `app.py` is not measured)
 - **Supported Platforms**: Raspberry Pi 3+ / x86_64 / ARM64
 - **Supported Architectures**: linux/amd64, linux/arm64, linux/arm/v7
 - **Docker Image Size**: ~250MB (Python + dependencies)
