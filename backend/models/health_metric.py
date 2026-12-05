@@ -23,7 +23,7 @@ Usage:
     db.commit()
 """
 
-from sqlalchemy import Column, Integer, String, Float, BigInteger, DateTime, Index
+from sqlalchemy import Column, Integer, String, Float, BigInteger, DateTime
 from sqlalchemy.sql import func
 from backend.models.database import Base
 
@@ -59,11 +59,6 @@ class HealthMetric(Base):
     # Health status snapshot
     overall_status = Column(String(20))  # 'healthy', 'warning', 'unhealthy'
     warning_count = Column(Integer, default=0)  # Number of warnings at this timestamp
-
-    # Indexes for efficient time-range queries
-    __table_args__ = (
-        Index('ix_health_metrics_timestamp', 'timestamp'),
-    )
 
     def to_dict(self):
         """Convert to JSON-serializable dict for API responses"""

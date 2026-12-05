@@ -133,6 +133,56 @@ def reset_password():
         db.close()
 
 
+def export_notes():
+    """
+    Save the annotations (environment tags, adopted flags, image notes ...) as JSON.
+
+    They live only in the database; Docker labels cover just what existed at creation.
+    Usage (inside the container):
+        python manage.py export-notes [file]   # default: print to the screen
+        python manage.py import-notes file     # add or overwrite notes from a saved file
+    """
+    import json
+    from backend.models.annotation import Annotation
+    from backend.models.database import SessionLocal, init_db
+
+    init_db()
+    db = SessionLocal()
+    try:
+        rows = [{'kind': a.kind, 'name': a.name, 'key': a.key, 'value': a.value}
+                for a in db.query(Annotation).order_by(Annotation.kind, Annotation.name, Annotation.key)]
+    finally:
+        db.close()
+    text = json.dumps(rows, indent=2)
+    if len(sys.argv) > 2:
+        with open(sys.argv[2], 'w') as f:
+            f.write(text + '\n')
+        print(f"Saved {len(rows)} notes to {sys.argv[2]}")
+    else:
+        print(text)
+
+
+def import_notes():
+    """Load notes saved by export-notes. Existing notes with the same kind, name and key are overwritten."""
+    import json
+    from backend.models.database import SessionLocal, init_db
+    from backend.services import annotations
+
+    if len(sys.argv) < 3:
+        print("Usage: python manage.py import-notes <file>")
+        sys.exit(1)
+    with open(sys.argv[2]) as f:
+        rows = json.load(f)
+    init_db()
+    db = SessionLocal()
+    try:
+        for row in rows:
+            annotations.set_value(db, row['kind'], row['name'], row['key'], row['value'])
+    finally:
+        db.close()
+    print(f"Loaded {len(rows)} notes from {sys.argv[2]}")
+
+
 def _handle_db_subcommand(subcommand: str) -> None:
     """Execute a Flask-Migrate db subcommand (must be called inside app context)."""
     from flask_migrate import upgrade, downgrade, history, current
@@ -179,6 +229,12 @@ def main():
 
     if command == 'reset-password':
         reset_password()
+        sys.exit(0)
+    if command == 'export-notes':
+        export_notes()
+        sys.exit(0)
+    if command == 'import-notes':
+        import_notes()
         sys.exit(0)
 
     from flask import Flask

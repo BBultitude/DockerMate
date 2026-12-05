@@ -24,7 +24,7 @@ Usage:
     db.commit()
 """
 
-from sqlalchemy import Column, Integer, String, Float, BigInteger, DateTime, Index
+from sqlalchemy import Column, Integer, String, Float, BigInteger, DateTime
 from sqlalchemy.sql import func
 from backend.models.database import Base
 
@@ -62,12 +62,6 @@ class ContainerHealth(Base):
     status = Column(String(20))  # 'running', 'paused', 'exited', 'restarting', 'dead'
     health_status = Column(String(20))  # 'healthy', 'unhealthy', 'none' (if no HEALTHCHECK)
     exit_code = Column(Integer)  # Exit code if status == 'exited'
-
-    # Indexes for efficient queries
-    __table_args__ = (
-        Index('ix_container_health_container_id', 'container_id'),
-        Index('ix_container_health_timestamp', 'timestamp'),
-    )
 
     def to_dict(self):
         """Convert to JSON-serializable dict for API responses"""

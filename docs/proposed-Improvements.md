@@ -9,17 +9,7 @@ For you to merge into Improvements.md. Nothing here is approved or started. Writ
 
 ## Proposed items
 
-### FIX-A: Back up and restore annotations
-**Priority:** Medium. **Effort:** 1-2 hours.
-Environment tags and adopted flags changed after creation live only in SQLite. `manage.py export-notes` / `import-notes` (JSON) would let you carry them across a database reset without a full database backup.
-
-### FIX-B: Health models create duplicate indexes
-**Priority:** Low. **Effort:** 30 minutes.
-`health_metric.py` and `container_health.py` declare indexes twice, so importing them in `init_db()` fails on `create_all`. Alembic creates those tables today, so nothing breaks, but the models should be fixed and imported in `init_db()`.
-
-### DEBT-A: Remove the stack "Version" field
-**Priority:** Low. **Effort:** 15 minutes.
-Stack cards show "Version: N/A" (a compose-file version the new model does not have). Remove it from `stacks.html`.
+Already done: FIX-A (`manage.py export-notes` / `import-notes`), FIX-B (health models no longer declare their indexes twice) and DEBT-A (stack "Version" field removed).
 
 ### DEBT-B: Decide the future of health history
 **Priority:** Low.
