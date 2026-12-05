@@ -35,6 +35,7 @@ from sqlalchemy.orm import Session
 from backend.models.database import SessionLocal
 from backend.services import annotations
 from backend.utils.docker_client import get_docker_client
+from backend.utils.host_path import host_path
 from backend.utils.exceptions import (
     DockerConnectionError,
     ValidationError,
@@ -294,19 +295,8 @@ class VolumeManager:
 
     @staticmethod
     def host_exports_dir() -> str:
-        """
-        Where that folder is on the Docker host. The helper container is started by the
-        Docker daemon, so it needs the host path, not the path inside DockerMate's container.
-        """
-        path = Config.EXPORTS_DIR
-        try:
-            own = get_docker_client().containers.get(os.environ.get('HOSTNAME', ''))
-            for mount in own.attrs.get('Mounts', []):
-                if mount.get('Destination') == path and mount.get('Source'):
-                    return mount['Source']
-        except Exception:
-            pass  # not running in a container (development): the path is already a host path
-        return path
+        """Where the exports folder is on the Docker host (the helper container is started by the daemon)."""
+        return host_path(Config.EXPORTS_DIR)
 
     def list_backups(self) -> Dict[str, Any]:
         """Backup archives found in the exports folder, newest first."""

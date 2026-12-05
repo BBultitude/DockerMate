@@ -1,896 +1,392 @@
 """
-Stack Manager Service
+DockerMate - Stack Manager Service
+==================================
 
-Manages Docker Compose stacks (multi-container applications).
-Parses docker-compose.yml files and deploys them using Docker SDK.
+A stack is a folder in the stacks directory holding a ``docker-compose.yml`` (and an
+optional ``.env`` for variable overrides). The files are the source of truth and
+``docker compose`` does all the work, so every compose feature works (networks with
+service-name DNS, depends_on, healthchecks, profiles, build, ...).
 
-Features:
-- Parse and validate docker-compose.yml files
-- Deploy stacks (create networks, volumes, containers)
-- Start/stop/restart entire stacks
-- Delete stacks with cleanup
-- Track stack status and resources
-- Support for environment variable overrides
+The commands run here are the ones the UI shows: both use ``backend.cli.stack_argv``.
+The manager adds two flags only because compose runs inside DockerMate's container,
+where relative paths in a compose file (``./data:/data``) must resolve on the host.
 
-Design:
-- Parse YAML using PyYAML
-- Create resources using Docker SDK (not docker-compose CLI)
-- Store compose files in database and /app/stacks directory
-- Track all created resources for cleanup
+Usage:
+    with StackManager() as manager:
+        manager.create_stack('media', compose_yaml)
+        manager.deploy_stack('media')
+        manager.stop_stack('media')
+        manager.delete_stack('media', remove_volumes=True)
 """
 
-import re
-import yaml
-import os
-import json
-from datetime import datetime, timezone
-from sqlalchemy.orm import Session
-from backend.models.stack import Stack
-from backend.utils.docker_client import get_docker_client
-from backend.utils.exceptions import (
-    StackNotFoundError,
-    ValidationError,
-    StackDeploymentError
-)
-import docker
-from docker.errors import APIError, NotFound
 import logging
+import os
+import re
+import shutil
+import subprocess
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+import yaml
+from sqlalchemy.orm import Session
+
+from backend import cli
+from backend.models.database import SessionLocal
+from backend.services import annotations
+from backend.utils.docker_client import get_docker_client
+from backend.utils.exceptions import StackDeploymentError, StackNotFoundError, ValidationError
+from backend.utils.host_path import host_path
+from config import Config
 
 logger = logging.getLogger(__name__)
 
-_DOCKERMATE_STACK_LABEL = 'com.dockermate.stack'
+PROJECT_LABEL = 'com.docker.compose.project'
+COMPOSE_FILE = 'docker-compose.yml'
+_NAME = re.compile(r'^[a-z0-9][a-z0-9_-]*$')  # what compose accepts as a project name
+_ENV_KEY = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
+
+_TIMEOUTS = {'config': 30, 'deploy': 900, 'start': 180, 'stop': 180, 'down': 300}  # seconds
+
+
+def _compose_command() -> List[str]:
+    """The compose executable: the standalone binary in DockerMate's image, else the docker plugin."""
+    standalone = shutil.which('docker-compose')
+    return [standalone] if standalone else ['docker', 'compose']
+
+
+def _tail(text: str, lines: int = 8) -> str:
+    """The last few lines of compose output: that is where its error is."""
+    kept = [line for line in (text or '').strip().splitlines() if line.strip()]
+    return '\n'.join(kept[-lines:]) or 'docker compose failed without any output'
 
 
 class StackManager:
-    """
-    Manages Docker Compose stacks
+    """Compose stacks stored as folders, run with the real docker compose."""
 
-    Handles parsing, deployment, and lifecycle management of multi-container
-    applications defined in docker-compose.yml files.
-    """
+    def __init__(self, db: Optional[Session] = None):
+        self.db = db or SessionLocal()
+        self._owns_session = db is None
 
-    def __init__(self, db: Session):
-        """
-        Initialize StackManager
+    def __enter__(self):
+        return self
 
-        Args:
-            db: SQLAlchemy database session
-        """
-        self.db = db
-        self.client = get_docker_client()
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self._owns_session and self.db:
+            self.db.close()
 
-    def list_stacks(self, include_external=False) -> dict:
-        """
-        List all stacks
+    # ------------------------------------------------------------------
+    # Names, paths and files
+    # ------------------------------------------------------------------
 
-        Args:
-            include_external: Include external (unmanaged) stacks
+    @staticmethod
+    def _sanitize_name(name: str) -> str:
+        """Lowercase, invalid characters become '-' (compose project names are lowercase)."""
+        cleaned = re.sub(r'[^a-z0-9_-]', '-', (name or '').strip().lower())
+        return re.sub(r'-+', '-', cleaned).strip('-_')
 
-        Returns:
-            dict: {
-                'success': True,
-                'stacks': [{stack details}, ...],
-                'count': N
-            }
-        """
-        try:
-            # Query stacks from database
-            query = self.db.query(Stack)
-            if not include_external:
-                query = query.filter(Stack.managed == True)
+    @staticmethod
+    def _dir(name: str) -> str:
+        return os.path.join(Config.STACKS_DIR, name)
 
-            stacks = query.order_by(Stack.name).all()
+    def _file(self, name: str) -> str:
+        return os.path.join(self._dir(name), COMPOSE_FILE)
 
-            # Enrich with live status
-            stack_list = []
-            for stack in stacks:
-                stack_dict = stack.to_dict()
-
-                # Check actual container status
-                running_count = 0
-                stopped_count = 0
-                container_ids = json.loads(stack.container_ids_json) if stack.container_ids_json else []
-
-                for container_id in container_ids:
-                    try:
-                        container = self.client.containers.get(container_id)
-                        if container.status == 'running':
-                            running_count += 1
-                        else:
-                            stopped_count += 1
-                    except NotFound:
-                        stopped_count += 1  # Container was deleted
-
-                stack_dict['running_services'] = running_count
-                stack_dict['stopped_services'] = stopped_count
-                stack_dict['total_services'] = running_count + stopped_count
-
-                stack_list.append(stack_dict)
-
-            return {
-                'success': True,
-                'stacks': stack_list,
-                'count': len(stack_list)
-            }
-
-        except Exception as e:
-            logger.error(f"Error listing stacks: {e}")
-            return {
-                'success': False,
-                'error': str(e),
-                'stacks': [],
-                'count': 0
-            }
-
-    def get_stack(self, name_or_id: str) -> dict:
-        """
-        Get single stack with detailed status
-
-        Args:
-            name_or_id: Stack name or database ID
-
-        Returns:
-            dict: Stack details with service status
-
-        Raises:
-            StackNotFoundError: If stack not found
-        """
-        # Find stack
-        try:
-            stack_id = int(name_or_id)
-            stack = self.db.query(Stack).filter(Stack.id == stack_id).first()
-        except ValueError:
-            stack = self.db.query(Stack).filter(Stack.name == name_or_id).first()
-
-        if not stack:
+    def _find(self, name_or_id: str) -> str:
+        """The stack's name if it exists (the name is also its id). Never builds a path from unchecked input."""
+        name = (name_or_id or '').strip()
+        if not _NAME.match(name) or not os.path.isfile(self._file(name)):
             raise StackNotFoundError(f"Stack '{name_or_id}' not found")
+        return name
 
-        # Get detailed container status
-        stack_dict = stack.to_dict()
-        container_ids = json.loads(stack.container_ids_json) if stack.container_ids_json else []
-
-        services = []
-        for container_id in container_ids:
-            try:
-                container = self.client.containers.get(container_id)
-                services.append({
-                    'id': container.id[:12],
-                    'name': container.name,
-                    'status': container.status,
-                    'image': container.image.tags[0] if container.image.tags else container.image.id[:12],
-                    'ports': container.ports
-                })
-            except NotFound:
-                # Container was deleted
-                services.append({
-                    'id': container_id[:12],
-                    'name': 'unknown',
-                    'status': 'deleted',
-                    'image': 'unknown',
-                    'ports': {}
-                })
-
-        stack_dict['service_details'] = services
-
-        return {
-            'success': True,
-            'stack': stack_dict
-        }
-
-    def _sanitize_name(self, name: str) -> str:
-        """
-        Sanitize stack name for Docker resource names
-
-        Replaces spaces and invalid characters with hyphens.
-        Docker names can only contain: [a-zA-Z0-9][a-zA-Z0-9_.-]
-
-        Args:
-            name: Original name
-
-        Returns:
-            str: Sanitized name safe for Docker
-        """
-        import re
-        # Replace spaces and invalid chars with hyphens
-        sanitized = re.sub(r'[^a-zA-Z0-9_.-]', '-', name)
-        # Remove leading/trailing hyphens
-        sanitized = sanitized.strip('-')
-        # Collapse multiple hyphens
-        sanitized = re.sub(r'-+', '-', sanitized)
-        return sanitized
-
-    def create_stack(self, name: str, compose_yaml: str, description: str = None, env_vars: dict = None) -> dict:
-        """
-        Create a new stack from docker-compose.yml content
-
-        Args:
-            name: Unique stack name (will be sanitized for Docker)
-            compose_yaml: docker-compose.yml file content
-            description: Optional description
-            env_vars: Optional environment variable overrides
-
-        Returns:
-            dict: {
-                'success': True,
-                'stack': {stack details},
-                'message': 'Stack created successfully'
-            }
-
-        Raises:
-            ValidationError: If name exists or YAML invalid
-        """
-        # Sanitize name for Docker compatibility
-        name = self._sanitize_name(name)
-
-        # The name becomes a folder under STACKS_DIR: reject '', '..', '.hidden'
-        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', name):
-            raise ValidationError("Stack name must start with a letter or digit and use only letters, digits, '_', '.' or '-'")
-
-        # Validate name
-        if self.db.query(Stack).filter(Stack.name == name).first():
-            raise ValidationError(f"Stack '{name}' already exists")
-
-        # Parse and validate YAML
+    @staticmethod
+    def _parse_yaml(compose_yaml: str) -> dict:
         try:
-            compose_data = yaml.safe_load(compose_yaml)
+            data = yaml.safe_load(compose_yaml)
         except yaml.YAMLError as e:
             raise ValidationError(f"Invalid YAML: {e}")
-
-        if not isinstance(compose_data, dict):
+        if not isinstance(data, dict):
             raise ValidationError("Compose file must be a YAML object")
+        if not isinstance(data.get('services'), dict) or not data['services']:
+            raise ValidationError("Compose file must have a 'services' section with at least one service")
+        return data
 
-        if 'services' not in compose_data:
-            raise ValidationError("Compose file must have 'services' section")
+    @staticmethod
+    def _read(path: str) -> str:
+        with open(path) as f:
+            return f.read()
 
-        # Extract metadata
-        compose_version = compose_data.get('version', '3.8')
-        services = list(compose_data.get('services', {}).keys())
+    @staticmethod
+    def _write(path: str, text: str) -> None:
+        tmp = f"{path}.tmp"
+        with open(tmp, 'w') as f:
+            f.write(text)
+        os.replace(tmp, path)
 
-        # Store compose file on filesystem
-        from config import Config
-        stack_dir = os.path.join(Config.STACKS_DIR, name)
-        os.makedirs(stack_dir, exist_ok=True)
-        file_path = os.path.join(stack_dir, 'docker-compose.yml')
+    def _write_env(self, name: str, env_vars: Optional[Dict[str, str]]) -> None:
+        """Variable overrides go in the stack's .env, which compose reads by itself."""
+        path = os.path.join(self._dir(name), '.env')
+        if not env_vars:
+            return
+        lines = []
+        for key, value in env_vars.items():
+            value = str(value)
+            if not _ENV_KEY.match(str(key)) or '\n' in value or "'" in value:
+                raise ValidationError(f"Invalid variable {key!r}: use letters, digits and _, and no newline or single quote")
+            lines.append(f"{key}='{value}'" if re.search(r'[\s#"$\\]', value) else f"{key}={value}")
+        self._write(path, '\n'.join(lines) + '\n')
 
-        with open(file_path, 'w') as f:
-            f.write(compose_yaml)
-
-        # Create database record
-        stack = Stack(
-            name=name,
-            description=description,
-            compose_yaml=compose_yaml,
-            compose_version=compose_version,
-            status='stopped',
-            file_path=file_path,
-            services_json=json.dumps(services),
-            container_ids_json=json.dumps([]),
-            network_names_json=json.dumps([]),
-            volume_names_json=json.dumps([]),
-            env_vars_json=json.dumps(env_vars or {}),
-            managed=True,
-            auto_start=False
-        )
-
-        self.db.add(stack)
-        self.db.commit()
-        self.db.refresh(stack)
-
-        logger.info(f"Stack '{name}' created with {len(services)} services")
-
-        return {
-            'success': True,
-            'stack': stack.to_dict(),
-            'message': f"Stack '{name}' created with {len(services)} services"
-        }
-
-    def update_stack(self, name_or_id: str, compose_yaml: str, description: str = None, redeploy: bool = False) -> dict:
-        """
-        Update a stack's compose YAML and optionally redeploy
-
-        Args:
-            name_or_id: Stack name or ID
-            compose_yaml: New docker-compose.yml content
-            description: Optional new description
-            redeploy: If True, stop and redeploy the stack with new config
-
-        Returns:
-            dict: Update result
-
-        Raises:
-            StackNotFoundError: If stack not found
-            ValidationError: If YAML invalid
-            StackDeploymentError: If redeploy fails
-        """
-        # Find stack
-        try:
-            stack_id = int(name_or_id)
-            stack = self.db.query(Stack).filter(Stack.id == stack_id).first()
-        except ValueError:
-            stack = self.db.query(Stack).filter(Stack.name == name_or_id).first()
-
-        if not stack:
-            raise StackNotFoundError(f"Stack '{name_or_id}' not found")
-
-        # Parse and validate YAML
-        try:
-            compose_data = yaml.safe_load(compose_yaml)
-        except yaml.YAMLError as e:
-            raise ValidationError(f"Invalid YAML: {e}")
-
-        if not isinstance(compose_data, dict):
-            raise ValidationError("Compose file must be a YAML object")
-
-        if 'services' not in compose_data:
-            raise ValidationError("Compose file must have 'services' section")
-
-        # Extract metadata
-        compose_version = compose_data.get('version', stack.compose_version)
-        services = list(compose_data.get('services', {}).keys())
-
-        # Update database record
-        stack.compose_yaml = compose_yaml
-        if description is not None:
-            stack.description = description
-        stack.compose_version = compose_version
-        stack.services_json = json.dumps(services)
-
-        # Update file on filesystem
-        if stack.file_path and os.path.exists(stack.file_path):
-            with open(stack.file_path, 'w') as f:
-                f.write(compose_yaml)
-
-        self.db.commit()
-        self.db.refresh(stack)
-
-        logger.info(f"Stack '{stack.name}' updated with {len(services)} services")
-
-        result = {
-            'success': True,
-            'stack': stack.to_dict(),
-            'message': f"Stack '{stack.name}' updated successfully"
-        }
-
-        # Redeploy if requested
-        if redeploy:
-            # Stop existing containers
-            if stack.status == 'running':
-                self.stop_stack(stack.id)
-
-            # Redeploy with new config
-            deploy_result = self.deploy_stack(stack.id)
-            result['deployed'] = deploy_result.get('deployed')
-            result['message'] = f"Stack '{stack.name}' updated and redeployed"
-
+    def _read_env(self, name: str) -> Dict[str, str]:
+        path = os.path.join(self._dir(name), '.env')
+        result: Dict[str, str] = {}
+        if os.path.isfile(path):
+            for line in self._read(path).splitlines():
+                if '=' in line and not line.lstrip().startswith('#'):
+                    key, _, value = line.partition('=')
+                    result[key.strip()] = value.strip().strip("'\"")
         return result
 
-    def deploy_stack(self, name_or_id: str) -> dict:
-        """
-        Deploy a stack (create and start all services)
+    # ------------------------------------------------------------------
+    # Running docker compose
+    # ------------------------------------------------------------------
 
-        This parses the compose file and creates networks, volumes, and containers.
-
-        Args:
-            name_or_id: Stack name or ID
-
-        Returns:
-            dict: Deployment result with created resources
-
-        Raises:
-            StackNotFoundError: If stack not found
-            StackDeploymentError: If deployment fails
-        """
-        # Find stack
+    def _run(self, name: str, action: str, file: Optional[str] = None, **options) -> str:
+        """Run one compose action for a stack and return its output; raise StackDeploymentError on failure."""
+        directory = self._dir(name)
+        file = file or self._file(name)
+        env_file = os.path.join(directory, '.env')
+        argv = cli.stack_argv(
+            action, name, file,
+            project_directory=host_path(directory) if host_path(directory) != directory else None,
+            env_file=env_file if os.path.isfile(env_file) else None,
+            **options,
+        )
+        command = _compose_command() + argv[2:]  # argv starts with ['docker', 'compose']
+        logger.info(f"Running: {' '.join(command)}")
         try:
-            stack_id = int(name_or_id)
-            stack = self.db.query(Stack).filter(Stack.id == stack_id).first()
-        except ValueError:
-            stack = self.db.query(Stack).filter(Stack.name == name_or_id).first()
+            result = subprocess.run(command, capture_output=True, text=True, timeout=_TIMEOUTS[action])
+        except FileNotFoundError:
+            raise StackDeploymentError("docker compose is not installed on this host")
+        except subprocess.TimeoutExpired:
+            raise StackDeploymentError(f"docker compose {action} took longer than {_TIMEOUTS[action]} seconds")
+        if result.returncode != 0:
+            raise StackDeploymentError(_tail(result.stderr or result.stdout))
+        return (result.stdout or '') + (result.stderr or '')
 
-        if not stack:
-            raise StackNotFoundError(f"Stack '{name_or_id}' not found")
-
-        logger.info(f"Deploying stack '{stack.name}'...")
-        stack.status = 'deploying'
-        self.db.commit()
-
+    def _validate_with_compose(self, name: str, candidate_file: str) -> None:
+        """Let compose itself judge the file (variables, networks, depends_on...)."""
         try:
-            # Parse compose file
-            compose_data = yaml.safe_load(stack.compose_yaml)
-            env_vars = json.loads(stack.env_vars_json) if stack.env_vars_json else {}
+            self._run(name, 'config', file=candidate_file)
+        except StackDeploymentError as e:
+            raise ValidationError(f"docker compose rejected the file: {e}")
 
-            # Deploy in order: networks → volumes → services
-            created_networks = self._create_networks(stack.name, compose_data.get('networks', {}))
-            created_volumes = self._create_volumes(stack.name, compose_data.get('volumes', {}))
-            created_containers = self._create_services(stack.name, compose_data['services'], env_vars, created_networks)
+    # ------------------------------------------------------------------
+    # Describing stacks (files + live containers)
+    # ------------------------------------------------------------------
 
-            # Update stack with created resources
-            stack.container_ids_json = json.dumps([c.id for c in created_containers])
-            stack.network_names_json = json.dumps(created_networks)
-            stack.volume_names_json = json.dumps(created_volumes)
-            stack.status = 'running'
-            stack.deployed_at = datetime.now(timezone.utc)
-            self.db.commit()
+    @staticmethod
+    def _containers_by_project() -> Dict[str, list]:
+        grouped: Dict[str, list] = {}
+        for c in get_docker_client().containers.list(all=True, filters={'label': PROJECT_LABEL}):
+            grouped.setdefault((c.labels or {}).get(PROJECT_LABEL, ''), []).append(c)
+        return grouped
 
-            # Sync stack resources to their respective database tables (Sprint 5+ - Auto-import)
-            self._sync_stack_resources_to_database(created_networks, created_volumes)
+    @staticmethod
+    def _iso(timestamp: float) -> str:
+        return datetime.fromtimestamp(timestamp, timezone.utc).isoformat()
 
-            logger.info(f"Stack '{stack.name}' deployed successfully: {len(created_containers)} containers, {len(created_networks)} networks, {len(created_volumes)} volumes")
-
-            return {
-                'success': True,
-                'stack': stack.to_dict(),
-                'deployed': {
-                    'containers': len(created_containers),
-                    'networks': len(created_networks),
-                    'volumes': len(created_volumes)
-                },
-                'message': f"Stack '{stack.name}' deployed successfully"
-            }
-
-        except Exception as e:
-            logger.error(f"Stack deployment failed: {e}")
-            stack.status = 'failed'
-            self.db.commit()
-            raise StackDeploymentError(f"Deployment failed: {e}")
-
-    def _create_networks(self, stack_name: str, networks_spec: dict) -> list:
-        """Create networks defined in compose file"""
-        created = []
-        sanitized_stack_name = self._sanitize_name(stack_name)
-
-        for network_name, network_config in networks_spec.items():
-            full_name = f"{sanitized_stack_name}_{network_name}"
-
-            try:
-                # Check if network already exists
-                self.client.networks.get(full_name)
-                logger.info(f"Network '{full_name}' already exists")
-            except NotFound:
-                # Create network
-                driver = network_config.get('driver', 'bridge') if isinstance(network_config, dict) else 'bridge'
-                self.client.networks.create(
-                    name=full_name,
-                    driver=driver,
-                    labels={_DOCKERMATE_STACK_LABEL: stack_name}
-                )
-                logger.info(f"Created network '{full_name}'")
-
-            created.append(full_name)
-
-        return created
-
-    def _create_volumes(self, stack_name: str, volumes_spec: dict) -> list:
-        """Create volumes defined in compose file"""
-        created = []
-        sanitized_stack_name = self._sanitize_name(stack_name)
-
-        for volume_name, volume_config in volumes_spec.items():
-            full_name = f"{sanitized_stack_name}_{volume_name}"
-
-            try:
-                # Check if volume already exists
-                self.client.volumes.get(full_name)
-                logger.info(f"Volume '{full_name}' already exists")
-            except NotFound:
-                # Create volume
-                driver = volume_config.get('driver', 'local') if isinstance(volume_config, dict) else 'local'
-                self.client.volumes.create(
-                    name=full_name,
-                    driver=driver,
-                    labels={_DOCKERMATE_STACK_LABEL: stack_name}
-                )
-                logger.info(f"Created volume '{full_name}'")
-
-            created.append(full_name)
-
-        return created
-
-    def _ensure_image_available(self, image: str) -> None:
-        """Pull image if not present locally."""
+    def _describe(self, name: str, containers: list, notes: Dict[str, Dict[str, str]]) -> Dict[str, Any]:
+        compose_path = self._file(name)
+        compose_yaml = self._read(compose_path)
         try:
-            self.client.images.get(image)
-        except NotFound:
-            logger.info(f"Pulling image '{image}'...")
-            self.client.images.pull(image)
-
-    def _parse_compose_ports(self, port_specs: list) -> dict:
-        """Convert compose ports list to Docker port bindings dict."""
-        ports = {}
-        for port_spec in port_specs:
-            if isinstance(port_spec, str):
-                parts = port_spec.split(':')
-                if len(parts) == 2:
-                    ports[parts[1]] = parts[0]
-            elif isinstance(port_spec, int):
-                ports[str(port_spec)] = str(port_spec)
-        return ports
-
-    def _parse_compose_environment(self, service_config: dict, env_vars: dict) -> dict:
-        """Normalize compose environment (list or dict) and merge stack overrides."""
-        environment = service_config.get('environment', {})
-        if isinstance(environment, list):
-            environment = {
-                k: v for item in environment if '=' in item
-                for k, v in [item.split('=', 1)]
-            }
-        environment.update(env_vars)
-        return environment
-
-    def _parse_compose_volumes(self, volume_specs: list, sanitized_stack_name: str) -> dict:
-        """Convert compose volume specs to Docker volumes dict."""
-        volumes = {}
-        for volume_spec in volume_specs:
-            if ':' not in volume_spec:
-                continue
-            parts = volume_spec.split(':')
-            source, target = parts[0], parts[1]
-            mode = parts[2] if len(parts) > 2 else 'rw'
-            is_bind_mount = source.startswith('/') or source.startswith('.') or source.startswith('~')
-            if is_bind_mount:
-                if source.startswith('.'):
-                    logger.warning(f"Relative volume path '{source}' not supported - skipping.")
-                    continue
-                volumes[source] = {'bind': target, 'mode': mode}
-            else:
-                volumes[f"{sanitized_stack_name}_{source}"] = {'bind': target, 'mode': mode}
-        return volumes
-
-    def _build_service_container_config(self, service_name: str, service_config: dict,
-                                        env_vars: dict, stack_name: str,
-                                        container_name: str, sanitized_stack_name: str) -> dict:
-        """Build the container.create() config dict for a single compose service."""
-        image = service_config['image']
-        container_config: dict = {
-            'name': container_name,
-            'image': image,
-            'detach': True,
-            'labels': {
-                _DOCKERMATE_STACK_LABEL: stack_name,
-                'com.dockermate.service': service_name,
-                'com.dockermate.managed': 'true',
-            },
+            data = yaml.safe_load(compose_yaml) or {}
+        except yaml.YAMLError:
+            data = {}
+        services = list((data.get('services') or {}).keys()) if isinstance(data, dict) else []
+        running = sum(1 for c in containers if c.status == 'running')
+        note = notes.get(name, {})
+        stat = os.stat(compose_path)
+        return {
+            'id': name,  # the name is the id
+            'name': name,
+            'description': note.get('description'),
+            'compose_yaml': compose_yaml,
+            'compose_version': data.get('version') if isinstance(data, dict) else None,
+            'status': 'running' if running else 'stopped',
+            'file_path': host_path(compose_path),  # shown in the UI's commands, so it must be a host path
+            'services': services,
+            'service_count': len(services),
+            'container_ids': [c.id for c in containers],
+            'running_services': running,
+            'stopped_services': len(containers) - running,
+            'total_services': len(containers),
+            'env_vars': self._read_env(name),
+            'managed': True,
+            'auto_start': False,
+            'created_at': self._iso(os.stat(self._dir(name)).st_ctime),
+            'updated_at': self._iso(stat.st_mtime),
+            'deployed_at': note.get('deployed_at'),
         }
-        if 'ports' in service_config:
-            ports = self._parse_compose_ports(service_config['ports'])
-            if ports:
-                container_config['ports'] = ports
-        environment = self._parse_compose_environment(service_config, env_vars)
-        if environment:
-            container_config['environment'] = environment
-        if 'command' in service_config and isinstance(service_config['command'], (str, list)):
-            container_config['command'] = service_config['command']
-        if 'entrypoint' in service_config and isinstance(service_config['entrypoint'], (str, list)):
-            container_config['entrypoint'] = service_config['entrypoint']
-        if 'volumes' in service_config:
-            volumes = self._parse_compose_volumes(service_config['volumes'], sanitized_stack_name)
-            if volumes:
-                container_config['volumes'] = volumes
-        restart_policy = service_config.get('restart', 'no')
-        if restart_policy != 'no':
-            container_config['restart_policy'] = {'Name': restart_policy}
-        return container_config
 
-    def _connect_and_start_service(self, container, networks: list, container_name: str) -> None:
-        """Connect a container to networks then start it."""
-        for network_name in (networks or []):
-            try:
-                self.client.networks.get(network_name).connect(container)
-            except Exception as e:
-                logger.warning(f"Failed to connect to network '{network_name}': {e}")
-        container.start()
-        logger.info(f"Started container '{container_name}'")
+    def _stack_names(self) -> List[str]:
+        if not os.path.isdir(Config.STACKS_DIR):
+            return []
+        return sorted(e.name for e in os.scandir(Config.STACKS_DIR)
+                      if e.is_dir() and _NAME.match(e.name) and os.path.isfile(os.path.join(e.path, COMPOSE_FILE)))
 
-    def _create_services(self, stack_name: str, services_spec: dict, env_vars: dict, networks: list) -> list:
-        """
-        Create containers for all services defined in compose file.
-
-        Supports: image, ports, environment, volumes, networks, restart, command, entrypoint.
-        """
-        created_containers = []
-        sanitized_stack_name = self._sanitize_name(stack_name)
-
-        for service_name, service_config in services_spec.items():
-            container_name = f"{sanitized_stack_name}_{service_name}_1"
-
-            try:
-                existing = self.client.containers.get(container_name)
-                logger.info(f"Container '{container_name}' already exists")
-                created_containers.append(existing)
-                continue
-            except NotFound:
-                pass
-
-            image = service_config.get('image')
-            if not image:
-                logger.warning(f"Service '{service_name}' has no image, skipping")
-                continue
-
-            self._ensure_image_available(image)
-            container_config = self._build_service_container_config(
-                service_name, service_config, env_vars,
-                stack_name, container_name, sanitized_stack_name
-            )
-
-            try:
-                container = self.client.containers.create(**container_config)
-                self._connect_and_start_service(container, networks, container_name)
-                created_containers.append(container)
-            except APIError as e:
-                logger.error(f"Failed to create container '{container_name}': {e}")
-                raise
-
-        return created_containers
-
-    def _sync_network_record(self, network_name: str, network_model) -> None:
-        """Upsert a stack-created network into the database as managed=True."""
+    def list_stacks(self, include_external: bool = False) -> dict:
+        """Stacks in the stacks folder; with include_external also compose projects started elsewhere."""
         try:
-            docker_network = self.client.networks.get(network_name)
-            db_network = self.db.query(network_model).filter(
-                network_model.network_id == docker_network.id
-            ).first()
-            if db_network:
-                db_network.managed = True
-                logger.info(f"Updated network '{network_name}' to managed=True")
-            else:
-                attrs = docker_network.attrs
-                ipam = attrs.get('IPAM', {}).get('Config', [])
-                db_network = network_model(
-                    network_id=docker_network.id,
-                    name=docker_network.name,
-                    driver=attrs.get('Driver', 'bridge'),
-                    subnet=ipam[0].get('Subnet') if ipam else None,
-                    gateway=ipam[0].get('Gateway') if ipam else None,
-                    managed=True,
-                )
-                self.db.add(db_network)
-                logger.info(f"Created database record for network '{network_name}'")
+            grouped = self._containers_by_project()
+            notes = annotations.all_for(self.db, 'stack')
+            stacks = [self._describe(name, grouped.get(name, []), notes) for name in self._stack_names()]
+            if include_external:
+                known = set(self._stack_names())
+                for project, containers in sorted(grouped.items()):
+                    if project and project not in known:
+                        running = sum(1 for c in containers if c.status == 'running')
+                        stacks.append({
+                            'id': project, 'name': project, 'status': 'running' if running else 'stopped',
+                            'managed': False, 'service_count': len(containers), 'running_services': running,
+                            'container_ids': [c.id for c in containers], 'services': [], 'compose_yaml': None,
+                        })
+            return {'success': True, 'stacks': stacks, 'count': len(stacks)}
         except Exception as e:
-            logger.warning(f"Failed to sync network '{network_name}': {e}")
+            logger.error(f"Error listing stacks: {e}")
+            return {'success': False, 'error': str(e), 'stacks': [], 'count': 0}
 
-    def _sync_stack_resources_to_database(self, network_names: list, volume_names: list) -> None:
-        """
-        Sync stack-created resources to their respective database tables.
+    def get_stack(self, name_or_id: str) -> dict:
+        """One stack with the state of each of its containers (service_details)."""
+        name = self._find(name_or_id)
+        containers = self._containers_by_project().get(name, [])
+        stack = self._describe(name, containers, annotations.all_for(self.db, 'stack'))
+        stack['service_details'] = [{
+            'id': c.id[:12],
+            'name': c.name,
+            'status': c.status,
+            'image': (c.image.tags[0] if c.image.tags else c.image.id[:12]),
+            'ports': c.ports,
+        } for c in containers]
+        return {'success': True, 'stack': stack}
 
-        After deploying a stack, resources are created in Docker with DockerMate labels
-        but not yet synced to the Container/Volume/Network database tables. This method
-        imports them as managed resources so they appear in their respective pages.
+    # ------------------------------------------------------------------
+    # Create / update
+    # ------------------------------------------------------------------
 
-        Args:
-            network_names: List of network names created by stack
-            volume_names: List of volume names created by stack
+    def create_stack(self, name: str, compose_yaml: str, description: str = None, env_vars: dict = None) -> dict:
+        """Save a new stack (nothing runs until you deploy it)."""
+        name = self._sanitize_name(name)
+        if not _NAME.match(name):
+            raise ValidationError("Stack name must start with a letter or digit and use only letters, digits, '_' or '-'")
+        if os.path.exists(self._dir(name)):
+            raise ValidationError(f"Stack '{name}' already exists")
+        self._parse_yaml(compose_yaml)
 
-        Educational:
-            - Stack resources already have 'com.dockermate.stack' labels
-            - Containers have 'com.dockermate.managed=true' label
-            - This method syncs them to database with managed=True
-            - Allows viewing/managing stack resources from their respective pages
-        """
-        logger.info("Syncing stack resources to database...")
-
+        os.makedirs(self._dir(name))
         try:
-            # Import manager services
-            from backend.services.container_manager import ContainerManager
-            from backend.services.volume_manager import VolumeManager
-            from backend.models.network import Network
+            self._write(self._file(name), compose_yaml)
+            self._write_env(name, env_vars)
+            self._validate_with_compose(name, self._file(name))
+        except Exception:
+            shutil.rmtree(self._dir(name), ignore_errors=True)  # a half-made stack must not stay behind
+            raise
 
-            # Sync networks to database
-            for network_name in network_names:
-                self._sync_network_record(network_name, Network)
+        if description:
+            annotations.set_value(self.db, 'stack', name, 'description', description)
+        stack = self.get_stack(name)['stack']
+        logger.info(f"Stack '{name}' created with {stack['service_count']} services")
+        return {'success': True, 'stack': stack,
+                'message': f"Stack '{name}' created with {stack['service_count']} services"}
 
-            # Sync volumes to database
-            volume_manager = VolumeManager(self.db)
-            for volume_name in volume_names:
-                try:
-                    docker_volume = self.client.volumes.get(volume_name)
-                    # Use VolumeManager's private sync method with managed=True
-                    volume_manager._sync_database_state(docker_volume, managed=True)
-                    logger.info(f"Synced volume '{volume_name}' to database as managed")
-                except Exception as e:
-                    logger.warning(f"Failed to sync volume '{volume_name}': {e}")
+    def update_stack(self, name_or_id: str, compose_yaml: str, description: str = None, redeploy: bool = False) -> dict:
+        """Replace a stack's compose file. With redeploy, `up -d` recreates the services that changed."""
+        name = self._find(name_or_id)
+        self._parse_yaml(compose_yaml)
 
-            # Sync containers to database
-            # ContainerManager's sync method finds all containers with com.dockermate.managed=true label
-            container_manager = ContainerManager(self.db)
-            container_sync_result = container_manager.sync_managed_containers_to_database()
-            synced_count = container_sync_result.get('recovered', 0)
-            if synced_count > 0:
-                logger.info(f"Synced {synced_count} containers to database (recovered from labels)")
-            else:
-                logger.info("No new containers to sync (all already in database)")
-
-            # Commit all changes
-            self.db.commit()
-            logger.info("✓ Stack resources synced to database successfully")
-
-        except Exception as e:
-            logger.error(f"Error syncing stack resources to database: {e}")
-            self.db.rollback()
-            # Don't raise - deployment succeeded, sync failure is non-critical
-
-    def stop_stack(self, name_or_id: str) -> dict:
-        """
-        Stop all containers in a stack
-
-        Args:
-            name_or_id: Stack name or ID
-
-        Returns:
-            dict: Stop result
-
-        Raises:
-            StackNotFoundError: If stack not found
-        """
-        # Find stack
+        candidate = os.path.join(self._dir(name), 'docker-compose.candidate.yml')
+        self._write(candidate, compose_yaml)
         try:
-            stack_id = int(name_or_id)
-            stack = self.db.query(Stack).filter(Stack.id == stack_id).first()
-        except ValueError:
-            stack = self.db.query(Stack).filter(Stack.name == name_or_id).first()
+            self._validate_with_compose(name, candidate)
+            os.replace(candidate, self._file(name))  # only a valid file replaces the old one
+        finally:
+            if os.path.exists(candidate):
+                os.remove(candidate)
 
-        if not stack:
-            raise StackNotFoundError(f"Stack '{name_or_id}' not found")
+        if description is not None:
+            annotations.set_value(self.db, 'stack', name, 'description', description or None)
+        result = {'success': True, 'message': f"Stack '{name}' updated"}
+        if redeploy:
+            result.update(self.deploy_stack(name))
+            result['message'] = f"Stack '{name}' updated and redeployed"
+        else:
+            result['stack'] = self.get_stack(name)['stack']
+        return result
 
-        container_ids = json.loads(stack.container_ids_json) if stack.container_ids_json else []
-        stopped_count = 0
+    # ------------------------------------------------------------------
+    # Run: deploy / start / stop / delete
+    # ------------------------------------------------------------------
 
-        for container_id in container_ids:
-            try:
-                container = self.client.containers.get(container_id)
-                if container.status == 'running':
-                    container.stop(timeout=10)
-                    stopped_count += 1
-            except NotFound:
-                pass  # Container already removed
+    def _mark_managed(self, name: str, containers: list) -> None:
+        """Containers of a DockerMate stack show up as managed on the containers page."""
+        annotations.set_many(self.db, 'container',
+                             {c.name.lstrip('/'): {'managed': 'true'} for c in containers})
 
-        stack.status = 'stopped'
-        self.db.commit()
+    def deploy_stack(self, name_or_id: str) -> dict:
+        """`docker compose up -d`: creates what is missing and recreates what changed."""
+        name = self._find(name_or_id)
+        self._run(name, 'deploy')
 
-        logger.info(f"Stopped {stopped_count} containers in stack '{stack.name}'")
-
+        containers = self._containers_by_project().get(name, [])
+        self._mark_managed(name, containers)
+        annotations.set_value(self.db, 'stack', name, 'deployed_at', datetime.now(timezone.utc).isoformat())
+        networks = get_docker_client().networks.list(filters={'label': f'{PROJECT_LABEL}={name}'})
         return {
             'success': True,
-            'stack': stack.name,
-            'stopped': stopped_count,
-            'message': f"Stopped {stopped_count} containers"
+            'stack': self.get_stack(name)['stack'],
+            'deployed': {'containers': len(containers), 'networks': len(networks)},
+            'message': f"Stack '{name}' deployed successfully",
         }
 
     def start_stack(self, name_or_id: str) -> dict:
-        """
-        Start all containers in a stack
+        """`docker compose start`: starts the stack's existing containers."""
+        name = self._find(name_or_id)
+        if not self._containers_by_project().get(name):
+            raise StackDeploymentError("This stack has no containers yet. Deploy it first")
+        self._run(name, 'start')
+        count = len(self._containers_by_project().get(name, []))
+        return {'success': True, 'stack': name, 'started': count, 'message': f"Started {count} containers"}
 
-        Args:
-            name_or_id: Stack name or ID
-
-        Returns:
-            dict: Start result
-
-        Raises:
-            StackNotFoundError: If stack not found
-        """
-        # Find stack
-        try:
-            stack_id = int(name_or_id)
-            stack = self.db.query(Stack).filter(Stack.id == stack_id).first()
-        except ValueError:
-            stack = self.db.query(Stack).filter(Stack.name == name_or_id).first()
-
-        if not stack:
-            raise StackNotFoundError(f"Stack '{name_or_id}' not found")
-
-        container_ids = json.loads(stack.container_ids_json) if stack.container_ids_json else []
-        started_count = 0
-
-        for container_id in container_ids:
-            try:
-                container = self.client.containers.get(container_id)
-                if container.status != 'running':
-                    container.start()
-                    started_count += 1
-            except NotFound:
-                pass  # Container was removed
-
-        stack.status = 'running'
-        self.db.commit()
-
-        logger.info(f"Started {started_count} containers in stack '{stack.name}'")
-
-        return {
-            'success': True,
-            'stack': stack.name,
-            'started': started_count,
-            'message': f"Started {started_count} containers"
-        }
-
-    def _remove_stack_containers(self, container_ids: list) -> int:
-        removed = 0
-        for container_id in container_ids:
-            try:
-                container = self.client.containers.get(container_id)
-                container.stop(timeout=10)
-                container.remove()
-                removed += 1
-            except NotFound:
-                pass
-        return removed
-
-    def _remove_stack_networks(self, network_names: list) -> int:
-        removed = 0
-        for network_name in network_names:
-            try:
-                network = self.client.networks.get(network_name)
-                network.remove()
-                removed += 1
-            except NotFound:
-                pass
-        return removed
-
-    def _remove_stack_volumes(self, volume_names: list) -> int:
-        removed = 0
-        for volume_name in volume_names:
-            try:
-                volume = self.client.volumes.get(volume_name)
-                volume.remove()
-                removed += 1
-            except NotFound:
-                pass
-        return removed
-
-    def _cleanup_stack_directory(self, file_path: str) -> None:
-        if not file_path or not os.path.exists(file_path):
-            return
-        os.remove(file_path)
-        stack_dir = os.path.dirname(file_path)
-        if os.path.exists(stack_dir) and not os.listdir(stack_dir):
-            os.rmdir(stack_dir)
+    def stop_stack(self, name_or_id: str) -> dict:
+        """`docker compose stop`."""
+        name = self._find(name_or_id)
+        self._run(name, 'stop')
+        count = len(self._containers_by_project().get(name, []))
+        return {'success': True, 'stack': name, 'stopped': count, 'message': f"Stopped {count} containers"}
 
     def delete_stack(self, name_or_id: str, remove_volumes: bool = False) -> dict:
         """
-        Delete a stack and all its resources
-
-        Args:
-            name_or_id: Stack name or ID
-            remove_volumes: Also remove volumes (default: False)
-
-        Returns:
-            dict: Deletion result
-
-        Raises:
-            StackNotFoundError: If stack not found
+        `docker compose down` (with -v to remove volumes), then delete the stack's compose file.
+        If compose cannot take the stack down, nothing is deleted so you can retry.
         """
-        try:
-            stack_id = int(name_or_id)
-            stack = self.db.query(Stack).filter(Stack.id == stack_id).first()
-        except ValueError:
-            stack = self.db.query(Stack).filter(Stack.name == name_or_id).first()
+        name = self._find(name_or_id)
+        names = [c.name.lstrip('/') for c in self._containers_by_project().get(name, [])]
+        self._run(name, 'down', volumes=remove_volumes)
 
-        if not stack:
+        for container_name in names:
+            annotations.forget(self.db, 'container', container_name)
+        annotations.forget(self.db, 'stack', name)
+
+        # Remove only the files DockerMate owns. Anything else in the folder (data a compose file
+        # bind-mounts, e.g. ./data) is the user's, so it stays, and so does the folder around it.
+        directory = os.path.realpath(self._dir(name))
+        if not directory.startswith(os.path.realpath(Config.STACKS_DIR) + os.sep):
             raise StackNotFoundError(f"Stack '{name_or_id}' not found")
-
-        container_ids = json.loads(stack.container_ids_json) if stack.container_ids_json else []
-        network_names = json.loads(stack.network_names_json) if stack.network_names_json else []
-        removed_containers = self._remove_stack_containers(container_ids)
-        removed_networks = self._remove_stack_networks(network_names)
-
-        removed_volumes = 0
-        if remove_volumes:
-            volume_names = json.loads(stack.volume_names_json) if stack.volume_names_json else []
-            removed_volumes = self._remove_stack_volumes(volume_names)
-
-        self._cleanup_stack_directory(stack.file_path)
-
-        self.db.delete(stack)
-        self.db.commit()
-
-        logger.info(f"Deleted stack '{stack.name}': {removed_containers} containers, {removed_networks} networks, {removed_volumes} volumes")
-
-        return {
-            'success': True,
-            'stack': stack.name,
-            'removed': {
-                'containers': removed_containers,
-                'networks': removed_networks,
-                'volumes': removed_volumes
-            },
-            'message': f"Stack '{stack.name}' deleted successfully"
-        }
+        for owned in (COMPOSE_FILE, '.env', 'docker-compose.candidate.yml'):
+            if os.path.isfile(os.path.join(directory, owned)):
+                os.remove(os.path.join(directory, owned))
+        kept_data = bool(os.listdir(directory))
+        if not kept_data:
+            os.rmdir(directory)
+        message = f"Stack '{name}' deleted successfully"
+        if kept_data:
+            message += f" (the folder {host_path(directory)} still holds your data and was left in place)"
+        return {'success': True, 'stack': name, 'message': message}

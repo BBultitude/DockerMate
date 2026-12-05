@@ -259,13 +259,22 @@ def _show_run(p):
 
 
 def stack_argv(action: str, name: str, file: str, *, volumes: bool = False,
-               tail: Optional[int] = None) -> List[str]:
+               tail: Optional[int] = None, project_directory: Optional[str] = None,
+               env_file: Optional[str] = None) -> List[str]:
     """The exact `docker compose` argv for a stack action.
 
     Shared on purpose: the UI shows this and the stack manager runs it, so what
-    you read is what was executed.
+    you read is what was executed. The UI leaves project_directory/env_file out; the
+    manager adds them only because compose runs inside DockerMate's container, where
+    relative paths in the compose file must resolve on the host.
     """
     base = ['docker', 'compose', '-p', name, '-f', file]
+    if project_directory:
+        base += ['--project-directory', project_directory]
+    if env_file:
+        base += ['--env-file', env_file]
+    if action == 'config':
+        return base + ['config', '-q']
     if action == 'deploy':
         return base + ['up', '-d']
     if action in ('start', 'stop'):

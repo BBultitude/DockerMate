@@ -22,6 +22,10 @@ services:
       
       # Persist database
       - ./data:/app/data
+
+      # Stacks (compose files) and volume backups live on the host
+      - ./stacks:/app/stacks
+      - ./exports:/app/exports
       
       # Persist SSL certificates
       - ./certs:/app/certs
