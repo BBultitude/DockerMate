@@ -359,7 +359,6 @@
                             <span :class="{
                                 'bg-green-900 text-green-300': detailsModal.container?.environment === 'dev',
                                 'bg-blue-900 text-blue-300': detailsModal.container?.environment === 'test',
-                                'bg-yellow-900 text-yellow-300': detailsModal.container?.environment === 'staging' || detailsModal.container?.environment === 'uat',
                                 'bg-red-900 text-red-300': detailsModal.container?.environment === 'prod'
                             }" class="px-2 py-1 rounded text-sm font-medium uppercase" x-text="detailsModal.container?.environment"></span>
                         </div>
@@ -626,9 +625,9 @@
                             <select id="create-environment" x-model="createModal.formData.environment"
                                     required
                                     class="w-full px-3 py-2 bg-slate-800 border border-slate-600 rounded text-white focus:outline-none focus:ring-2 focus:ring-blue-500">
-                                <option value="DEV">Development (DEV)</option>
-                                <option value="STG">Staging (STG)</option>
-                                <option value="PROD">Production (PROD)</option>
+                                <option value="dev">Development (dev)</option>
+                                <option value="test">Testing (test)</option>
+                                <option value="prod">Production (prod) - protected</option>
                             </select>
                             <p class="text-xs text-slate-500 mt-1">Environment classification for organization</p>
                         </div>
@@ -980,9 +979,9 @@
                             @change="applyFilters()"
                             class="w-full px-3 py-2 bg-slate-900 border border-slate-600 rounded text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
                         <option value="all">All Environments</option>
-                        <option value="DEV">Development</option>
-                        <option value="STG">Staging</option>
-                        <option value="PROD">Production</option>
+                        <option value="dev">Development</option>
+                        <option value="test">Testing</option>
+                        <option value="prod">Production (protected)</option>
                         <option value="none">Untagged (No Environment)</option>
                     </select>
                 </div>
@@ -1095,7 +1094,6 @@
                                       :class="{
                                     'bg-green-900 text-green-300': container.environment === 'dev',
                                     'bg-blue-900 text-blue-300': container.environment === 'test',
-                                    'bg-yellow-900 text-yellow-300': container.environment === 'staging' || container.environment === 'uat',
                                     'bg-red-900 text-red-300': container.environment === 'prod'
                                 }" class="px-2 py-1 rounded text-xs font-medium uppercase" x-text="container.environment"></span>
                                 <!-- UI-008: Managed/External Badge (always visible) -->
@@ -1190,14 +1188,6 @@
                                 <button @click="setEnvironment(container, 'test'); open = false"
                                         class="w-full text-left px-4 py-2 text-sm text-white hover:bg-slate-600 uppercase">
                                     TEST
-                                </button>
-                                <button @click="setEnvironment(container, 'staging'); open = false"
-                                        class="w-full text-left px-4 py-2 text-sm text-white hover:bg-slate-600 uppercase">
-                                    STAGING
-                                </button>
-                                <button @click="setEnvironment(container, 'uat'); open = false"
-                                        class="w-full text-left px-4 py-2 text-sm text-white hover:bg-slate-600 uppercase">
-                                    UAT
                                 </button>
                                 <button @click="setEnvironment(container, 'prod'); open = false"
                                         class="w-full text-left px-4 py-2 text-sm text-white hover:bg-slate-600 uppercase">
@@ -1380,7 +1370,7 @@ function containersComponent() {
                 name: '',
                 image: '',
                 command: '',  // FEAT-021: Optional command override
-                environment: 'DEV',
+                environment: 'dev',
                 ports: [],
                 volumes: [],
                 env_vars: [],
@@ -1598,7 +1588,7 @@ function containersComponent() {
                     // Match containers with no environment tag (null, undefined, or empty string)
                     envMatch = !container.environment || container.environment === '';
                 } else if (this.filters.environment !== 'all') {
-                    // Match specific environment (DEV, STG, PROD)
+                    // Match specific environment (dev, test, prod)
                     envMatch = container.environment === this.filters.environment;
                 }
 
@@ -1700,16 +1690,40 @@ function containersComponent() {
          * Educational: Maps to Docker CLI commands
          */
         async performAction(containerId, action) {
-            // Set loading state
+            // The command lands in the strip; stop/restart on a protected (prod) container ask for its name first
+            await Alpine.store('cli').run(`container.${action}`, { name: containerId },
+                () => this.runAction(containerId, action),
+                action === 'start' ? {} : this.protectOpts(containerId, `${action} ${containerId}`));
+        },
+
+        // Dialog options for an action on a protected (prod) container: the user must type its name
+        protectOpts(containerName, title) {
+            const c = this.containers.find(x => x.name === containerName);
+            return c && c.environment === 'prod'
+                ? { protectName: containerName, title: `${title} (protected: prod)` }
+                : {};
+        },
+
+        // true when it is fine to go ahead: not protected, or the user typed the name
+        async confirmProtected(containerName, op, params, title) {
+            const c = this.containers.find(x => x.name === containerName);
+            if (!c || c.environment !== 'prod') return true;
+            const store = Alpine.store('cli');
+            const preview = await store.preview(op, params);
+            return store.ask({ op, commands: preview ? preview.commands : [], protectName: containerName,
+                               title: `${title} (protected: prod)` });
+        },
+
+        async runAction(containerId, action) {
             this.actionLoading[containerId] = true;
 
             try {
-                const response = await fetch(`/api/containers/${containerId}/${action}`, {
+                // confirm = the container name; the server only checks it for protected (prod) containers
+                const response = await fetch(`/api/containers/${containerId}/${action}?confirm=${encodeURIComponent(containerId)}`, {
                     method: 'POST',
                     headers: getCSRFHeaders()
                 });
 
-                // TASK 7 FIX: Check HTTP status
                 if (!response.ok) {
                     const data = await response.json().catch(() => ({}));
                     throw new Error(data.error || `Failed to ${action} container`);
@@ -1719,18 +1733,17 @@ function containersComponent() {
 
                 if (data.success) {
                     this.showToast(`Container ${action} successful`, 'success');
-                    Alpine.store('cli').record(`container.${action}`, { name: containerId });
                     await this.loadContainers();
-                } else {
-                    this.showToast(`Failed to ${action} container: ${data.message || 'Unknown error'}`, 'error');
+                    return true;
                 }
+                this.showToast(`Failed to ${action} container: ${data.message || 'Unknown error'}`, 'error');
             } catch (error) {
-                console.error(`performAction error (${action} ${containerId}):`, error);
+                console.error(`runAction error (${action} ${containerId}):`, error);
                 this.showToast(`Failed to ${action} container: ${error.message}`, 'error');
             } finally {
-                // Clear loading state - use Vue.delete equivalent for reactivity
                 this.actionLoading[containerId] = false;
             }
+            return false;
         },
 
         /**
@@ -1738,13 +1751,18 @@ function containersComponent() {
          */
         async setEnvironment(container, environment) {
             try {
+                if (container.environment === 'prod' && environment !== 'prod'
+                    && !await this.confirmProtected(container.name, 'container.recreate', { name: container.name },
+                                                    `Change the environment of ${container.name}`)) {
+                    return;
+                }
                 const response = await fetch(`/api/containers/${container.container_id}`, {
                     method: 'PATCH',
                     headers: {
                         'Content-Type': 'application/json',
                         ...getCSRFHeaders()
                     },
-                    body: JSON.stringify({ environment })
+                    body: JSON.stringify({ environment, confirm: container.name })
                 });
 
                 if (!response.ok) {
@@ -1889,11 +1907,15 @@ function containersComponent() {
          * Educational: Equivalent to `docker rm -f <container>`
          */
         async confirmDelete() {
-            this.deleteModal.loading = true;
             const deletedName = this.deleteModal.containerName;
+            if (!await this.confirmProtected(deletedName, 'container.delete', { name: deletedName, force: true },
+                                             `Delete ${deletedName}`)) {
+                return;
+            }
+            this.deleteModal.loading = true;
             
             try {
-                const response = await fetch(`/api/containers/${this.deleteModal.containerId}?force=true`, {
+                const response = await fetch(`/api/containers/${this.deleteModal.containerId}?force=true&confirm=${encodeURIComponent(deletedName)}`, {
                     method: 'DELETE',
                     headers: getCSRFHeaders()
                 });
@@ -1952,7 +1974,7 @@ function containersComponent() {
             this.createModal.formData = {
                 name: '',
                 image: '',
-                environment: 'DEV',
+                environment: 'dev',
                 ports: [],
                 volumes: [],
                 env_vars: [],
@@ -2444,13 +2466,13 @@ function containersComponent() {
             // Shows the docker commands first and asks before running (destructive)
             await Alpine.store('cli').run('container.update', { name: containerName },
                 () => this.runUpdateContainer(containerName),
-                { title: `Update ${containerName} to the latest image` });
+                { title: `Update ${containerName} to the latest image`, ...this.protectOpts(containerName, `Update ${containerName}`) });
         },
 
         async runUpdateContainer(containerName) {
             this.actionLoading[containerName] = true;
             try {
-                const response = await fetch(`/api/containers/${containerName}/update`, {
+                const response = await fetch(`/api/containers/${containerName}/update?confirm=${encodeURIComponent(containerName)}`, {
                     method: 'POST',
                     headers: getCSRFHeaders()
                 });
@@ -2487,13 +2509,13 @@ function containersComponent() {
                 : { name: containerName };
             await Alpine.store('cli').run(target ? 'container.rollback' : 'container.recreate', params,
                 () => this.runRollbackContainer(containerName),
-                { title: `Roll back ${containerName} to its previous image` });
+                { title: `Roll back ${containerName} to its previous image`, ...this.protectOpts(containerName, `Roll back ${containerName}`) });
         },
 
         async runRollbackContainer(containerName) {
             this.actionLoading[containerName] = true;
             try {
-                const response = await fetch(`/api/containers/${containerName}/rollback`, {
+                const response = await fetch(`/api/containers/${containerName}/rollback?confirm=${encodeURIComponent(containerName)}`, {
                     method: 'POST',
                     headers: getCSRFHeaders()
                 });
@@ -2558,6 +2580,11 @@ function containersComponent() {
                 this.retagModal.error = 'Please enter a new tag.';
                 return;
             }
+            const retagName = this.retagModal.container.name;
+            if (!await this.confirmProtected(retagName, 'container.retag',
+                    { name: retagName, image: this.retagModal.currentImage, tag }, `Retag ${retagName}`)) {
+                return;
+            }
             this.retagModal.loading = true;
             this.retagModal.error = null;
             try {
@@ -2567,7 +2594,7 @@ function containersComponent() {
                         'Content-Type': 'application/json',
                         ...getCSRFHeaders()
                     },
-                    body: JSON.stringify({ tag: tag })
+                    body: JSON.stringify({ tag: tag, confirm: retagName })
                 });
                 const data = await response.json();
                 if (data.success) {
@@ -2685,6 +2712,13 @@ function containersComponent() {
                     return;
                 }
 
+                const reconfigName = this.reconfigureModal.container.name;
+                if (!await this.confirmProtected(reconfigName, 'container.recreate', { name: reconfigName },
+                                                 `Reconfigure ${reconfigName}`)) {
+                    this.reconfigureModal.loading = false;
+                    return;
+                }
+
                 // Submit reconfigure request
                 const response = await fetch(`/api/containers/${this.reconfigureModal.container.name}/recreate`, {
                     method: 'POST',
@@ -2692,7 +2726,7 @@ function containersComponent() {
                         'Content-Type': 'application/json',
                         ...getCSRFHeaders()
                     },
-                    body: JSON.stringify(payload)
+                    body: JSON.stringify({ ...payload, confirm: reconfigName })
                 });
 
                 const data = await response.json();

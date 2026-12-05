@@ -19,61 +19,27 @@ echo "Initializing database..."
 python3 << 'EOF'
 from backend.models.database import init_db, SessionLocal
 from backend.models.user import User
-from backend.models.host_config import HostConfig
-from backend.utils.hardware_detector import update_host_config
-from backend.auth.password_manager import PasswordManager
-import os
+from backend.utils.hardware_detector import get_hardware
 
 # Initialize database (creates tables)
 print("Creating database tables...")
 init_db()
 
-# Create session
 db = SessionLocal()
-
 try:
-    # Check if user exists
-    user = db.query(User).first()
-
-    if not user:
+    if not db.query(User).first():
         print("No user found. Please visit /setup to create your admin account.")
         print("")
     else:
         print("✓ User already exists, skipping creation")
-    
-    # Check if hardware config exists
-    config = HostConfig.get_or_create(db)
-    
-    if config.profile_name == 'UNKNOWN' or config.cpu_cores == 0:
-        print("Detecting hardware profile...")
-        config = update_host_config(db, config)
-        db.commit()
-        print(f"✓ Hardware detected: {config.profile_name}")
-        print(f"  CPUs: {config.cpu_cores}")
-        print(f"  RAM: {config.ram_gb}GB")
-        print(f"  Max Containers: {config.max_containers}")
-    else:
-        print(f"✓ Hardware profile: {config.profile_name}")
-    
 finally:
     db.close()
 
-print("✓ Database initialization complete")
+# Hardware is detected live (nothing is stored)
+hw = get_hardware()
+print(f"✓ Hardware: {hw.profile_name} ({hw.cpu_cores} CPUs, {hw.ram_gb}GB RAM, up to {hw.max_containers} managed containers)")
 
-# Recover any managed containers missing from the database
-# (e.g. after a database reset or migration)
-print("")
-print("Syncing managed containers with database...")
-try:
-    from backend.services.container_manager import ContainerManager
-    with ContainerManager() as manager:
-        sync_result = manager.sync_managed_containers_to_database()
-    if sync_result['recovered'] > 0:
-        print(f"✓ Recovered {sync_result['recovered']} managed container(s): {sync_result['recovered_containers']}")
-    else:
-        print("✓ All managed containers are in sync")
-except Exception as e:
-    print(f"⚠️  Container sync failed (non-fatal): {e}")
+print("✓ Database initialization complete")
 EOF
 
 echo ""

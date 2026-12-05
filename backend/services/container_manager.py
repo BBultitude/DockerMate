@@ -58,6 +58,7 @@ import logging
 import json
 from typing import List, Dict, Optional, Any
 from datetime import datetime
+from types import SimpleNamespace
 
 from sqlalchemy.orm import Session
 from docker.errors import NotFound, APIError, ImageNotFound
@@ -70,11 +71,30 @@ from backend.utils.exceptions import (
     ValidationError
 )
 from backend.models.database import SessionLocal, utcnow
-from backend.models.container import Container
 from backend.utils.hardware_detector import get_hardware
+from backend.services import annotations
 
 # Configure logging
 logger = logging.getLogger(__name__)
+
+# Environment tag: one fixed set, stored lowercase. 'prod' means protected: destructive
+# actions on it need its name repeated (see ContainerManager.require_confirm).
+ENVIRONMENTS = ('dev', 'test', 'prod')
+PROTECTED_ENVIRONMENT = 'prod'
+_LEGACY_ENVIRONMENTS = {'stg': 'test', 'staging': 'test', 'uat': 'test'}
+
+
+def normalize_environment(value: Optional[str], strict: bool = True) -> Optional[str]:
+    """dev/test/prod (case-insensitive; old stg/staging/uat mean test). Empty -> None."""
+    if value is None or not str(value).strip():
+        return None
+    cleaned = str(value).strip().lower()
+    cleaned = _LEGACY_ENVIRONMENTS.get(cleaned, cleaned)
+    if cleaned in ENVIRONMENTS:
+        return cleaned
+    if strict:
+        raise ValidationError(f"Invalid environment '{value}'. Must be one of: {', '.join(ENVIRONMENTS)}")
+    return None
 
 
 class ContainerManager:
@@ -243,20 +263,6 @@ class ContainerManager:
             changes.append('labels')
         return changes
 
-    def _resolve_container_from_db(self, name_or_id: str) -> 'Container':
-        """Resolve a container from the database, raising ContainerNotFoundError if absent."""
-        db_container = self.db.query(Container).filter(
-            ((Container.name == name_or_id) | (Container.container_id == name_or_id)) &
-            (Container.state != 'removed')
-        ).order_by(Container.created_at.desc()).first()
-        if not db_container:
-            raise ContainerNotFoundError(f"Container '{name_or_id}' not found")
-        return db_container
-
-    # =========================================================================
-    # CREATE OPERATION
-    # =========================================================================
-
     def _ensure_image_available(self, client, image: str, pull_if_missing: bool) -> None:
         try:
             client.images.get(image)
@@ -393,6 +399,8 @@ class ContainerManager:
         
         # Step 1: Validation
         self._validate_create_request(name, image, restart_policy)
+        environment = normalize_environment(environment)
+        self._check_container_limit()
         self._check_hardware_limits(cpu_limit, memory_limit)
         if ip:
             if not network:
@@ -442,8 +450,10 @@ class ContainerManager:
                 logger.error(f"Failed to start container {name}: {e}")
                 # Container created but failed to start - still sync to DB
         
-        # Step 8: Sync to database with full metadata extraction
-        container_data = self._sync_database_state(docker_container, environment)
+        # Step 8: Remember the environment tag and describe the new container
+        if environment:
+            annotations.set_value(self.db, 'container', name, 'environment', environment)
+        container_data = self._describe(docker_container, annotations.all_for(self.db, 'container'))
         
         # Step 9: Add flag for frontend health polling
         if auto_start:
@@ -489,6 +499,18 @@ class ContainerManager:
                 f"Must be one of: {', '.join(valid_policies)}"
             )
     
+    def _check_container_limit(self) -> None:
+        """Refuse to create another container once this hardware's limit for managed containers is reached."""
+        hardware = get_hardware()
+        if not hardware.max_containers:
+            return
+        managed = len(self.list_containers(all=True))
+        if managed >= hardware.max_containers:
+            raise ValidationError(
+                f"Container limit reached: {managed} managed containers "
+                f"(limit {hardware.max_containers} for the '{hardware.profile_name}' hardware profile)"
+            )
+
     def _check_hardware_limits(self, cpu_limit: Optional[float], memory_limit: Optional[int]):
         """
         Validate resource limits against hardware profile.
@@ -588,21 +610,12 @@ class ContainerManager:
         """
         logger.debug(f"Checking health for container: {name_or_id}")
         
-        # Get container from database
-        container = self.db.query(Container).filter(
-            (Container.name == name_or_id) |
-            (Container.container_id == name_or_id),
-            Container.state != 'removed'
-        ).first()
-        
-        if not container:
-            raise ContainerNotFoundError(f"Container '{name_or_id}' not found")
-        
-        # Get Docker container
-        client = get_docker_client()
+        container = self._get_container(name_or_id)
+
+        # Latest state
         try:
-            docker_container = client.containers.get(container.container_id)
-            docker_container.reload()  # Get latest state
+            docker_container = container
+            docker_container.reload()
             
             # Extract status information
             status = docker_container.status
@@ -647,39 +660,89 @@ class ContainerManager:
                 f"Failed to check container health: {e.explanation}"
             )
     
-    def _sync_database_state(
-        self,
-        docker_container,
-        environment: Optional[str] = None
-    ) -> Dict[str, Any]:
-        """
-        Sync Docker container state to database.
-        
-        TASK 7 FIX: Now extracts full metadata (ports, volumes, env_vars).
-        
-        Creates or updates Container record in database with current
-        state from Docker daemon, including complete configuration metadata.
-        
-        Args:
-            docker_container: Docker SDK container object
-            environment: Environment tag override
-        
-        Returns:
-            dict: Container data dictionary with full metadata
-        
-        Educational:
-            - Database keeps metadata even when container is removed
-            - Enables filtering and searching without Docker queries
-            - Timestamps track lifecycle events
-            - Structured data allows UI display without parsing
-        """
+    # =========================================================================
+    # LOOKUP AND DESCRIBING (live from Docker; our notes come from annotations)
+    # =========================================================================
+
+    def _get_container(self, name_or_id: str):
+        """The live Docker container (any container, managed or not), by name or ID."""
+        try:
+            return get_docker_client().containers.get(name_or_id)
+        except NotFound:
+            raise ContainerNotFoundError(f"Container '{name_or_id}' not found")
+        except APIError as e:
+            raise ContainerOperationError(f"Docker error looking up '{name_or_id}': {e.explanation}")
+
+    def _is_managed(self, docker_container, notes: Optional[Dict[str, Dict[str, str]]] = None) -> bool:
+        """Managed = created by DockerMate (label) or adopted by the user (note)."""
+        if notes is None:
+            notes = annotations.all_for(self.db, 'container')
+        name = docker_container.name.lstrip('/')
+        return annotations.is_managed(docker_container.labels, notes.get(name))
+
+    def _get_managed(self, name_or_id: str):
+        """The live Docker container, but only if DockerMate manages it (actions need this)."""
+        docker_container = self._get_container(name_or_id)
+        if not self._is_managed(docker_container):
+            raise ContainerNotFoundError(f"Container '{name_or_id}' is not managed by DockerMate")
+        return docker_container
+
+    def _resolve_managed(self, name_or_id: str) -> SimpleNamespace:
+        """A small handle (container_id, name, image_name) for the update/rollback flows."""
+        docker_container = self._get_managed(name_or_id)
+        return SimpleNamespace(
+            container_id=docker_container.id,
+            name=docker_container.name.lstrip('/'),
+            image_name=docker_container.attrs.get('Config', {}).get('Image', ''),
+        )
+
+    @staticmethod
+    def _environment_of(labels: Optional[Dict[str, str]], notes: Optional[Dict[str, str]]) -> Optional[str]:
+        """dev/test/prod from our note, else from the label set when DockerMate created it."""
+        notes = notes or {}
+        raw = notes['environment'] if 'environment' in notes else (labels or {}).get('com.dockermate.environment')
+        return normalize_environment(raw, strict=False)
+
+    def _is_protected(self, docker_container, notes: Optional[Dict[str, Dict[str, str]]] = None) -> bool:
+        """A managed container in the 'prod' environment: destructive actions need its name repeated."""
+        if notes is None:
+            notes = annotations.all_for(self.db, 'container')
+        name = docker_container.name.lstrip('/')
+        return (self._is_managed(docker_container, notes)
+                and self._environment_of(docker_container.labels, notes.get(name)) == PROTECTED_ENVIRONMENT)
+
+    def require_confirm(self, name_or_id: str, confirm: Optional[str]) -> None:
+        """Refuse an action on a protected (prod) container unless the caller repeats its name."""
+        docker_container = self._get_container(name_or_id)
+        name = docker_container.name.lstrip('/')
+        if self._is_protected(docker_container) and confirm != name:
+            raise ValidationError(
+                f"'{name}' is protected (environment: prod). Repeat its name to confirm: confirm={name}"
+            )
+
+    def _rollbackable_names(self) -> set:
+        """Container names that have an update a rollback can undo (same rule rollback_container uses)."""
+        from backend.models.update_history import UpdateHistory
+        rows = (
+            self.db.query(UpdateHistory.container_name)
+            .filter(UpdateHistory.status == 'success')
+            .filter(UpdateHistory.old_image_id.isnot(None) | (UpdateHistory.old_image != UpdateHistory.new_image))
+            .distinct()
+        )
+        return {row.container_name for row in rows}
+
+    def _describe(self, docker_container, notes: Dict[str, Dict[str, str]],
+                  rollbackable: frozenset = frozenset()) -> Dict[str, Any]:
+        """One container as the API/UI shape, read live from Docker (plus our notes)."""
         attrs = docker_container.attrs
         config = attrs.get('Config', {})
         state = attrs.get('State', {})
-        network_settings = attrs.get('NetworkSettings', {})
         host_config = attrs.get('HostConfig', {})
+        name = docker_container.name.lstrip('/')
+        labels = docker_container.labels or {}
+        managed = annotations.is_managed(labels, notes.get(name))
 
-        ports_list = self._extract_port_list(network_settings)
+        ports_list = self._extract_port_list(attrs.get('NetworkSettings', {}))
         volumes_list = [
             {
                 'source': m.get('Source', ''),
@@ -690,197 +753,78 @@ class ContainerManager:
             }
             for m in attrs.get('Mounts', [])
         ]
-
         nano_cpus = host_config.get('NanoCpus', 0)
-        cpu_limit = nano_cpus / 1e9 if nano_cpus else None
-        memory_limit = host_config.get('Memory', 0) or None
-        restart_policy = host_config.get('RestartPolicy', {}).get('Name', 'no')
 
-        existing = self.db.query(Container).filter(
-            Container.container_id == docker_container.id
-        ).first()
+        def docker_time(value):  # Docker's "never happened" timestamp starts with year 0001
+            return None if not value or value.startswith('0001') else value
 
-        if existing:
-            existing.name = docker_container.name.lstrip('/')
-            existing.state = docker_container.status
-            existing.image_name = config.get('Image', '')
-            existing.restart_policy = restart_policy
-            existing.ports_json = json.dumps(ports_list)
-            existing.cpu_limit = cpu_limit
-            existing.memory_limit = memory_limit
-            existing.updated_at = utcnow()
-            if state.get('Running'):
-                ts = self._parse_docker_timestamp(state.get('StartedAt', ''))
-                existing.started_at = ts or utcnow()
-            elif state.get('Status') in ['exited', 'dead']:
-                ts = self._parse_docker_timestamp(state.get('FinishedAt', ''))
-                if ts:
-                    existing.stopped_at = ts
-            container_record = existing
-        else:
-            created_at = self._parse_docker_timestamp(attrs.get('Created', '')) or utcnow()
-            container_record = Container(
-                container_id=docker_container.id,
-                name=docker_container.name.lstrip('/'),
-                state=docker_container.status,
-                environment=environment,
-                image_name=config.get('Image', ''),
-                restart_policy=restart_policy,
-                ports_json=json.dumps(ports_list),
-                cpu_limit=cpu_limit,
-                memory_limit=memory_limit,
-                auto_start=False,
-                created_at=created_at,
-            )
-            if state.get('Running') and state.get('StartedAt'):
-                container_record.started_at = self._parse_docker_timestamp(state.get('StartedAt', ''))
-            self.db.add(container_record)
+        running = bool(state.get('Running'))
+        return {
+            'id': docker_container.id,
+            'container_id': docker_container.id,
+            'name': name,
+            'state': docker_container.status,
+            'managed': managed,
+            'environment': self._environment_of(labels, notes.get(name)) if managed else None,
+            'image_name': config.get('Image', ''),
+            'ports': ports_list,
+            'ports_json': json.dumps(ports_list),
+            'volumes': volumes_list,
+            'env_vars': config.get('Env') or [],
+            'command': config.get('Cmd'),
+            'labels': labels,
+            'restart_policy': host_config.get('RestartPolicy', {}).get('Name', 'no'),
+            'cpu_limit': nano_cpus / 1e9 if nano_cpus else None,
+            'memory_limit': host_config.get('Memory', 0) or None,
+            'cpu_usage': None,
+            'memory_usage': None,
+            'auto_start': False,
+            'created_at': attrs.get('Created'),
+            'started_at': docker_time(state.get('StartedAt')) if running else None,
+            'stopped_at': None if running else docker_time(state.get('FinishedAt')),
+            'updated_at': None,
+            'rollback_available': name in rollbackable,
+        }
 
-        self.db.commit()
-        self.db.refresh(container_record)
-
-        result = container_record.to_dict()
-        result['ports'] = ports_list
-        result['volumes'] = volumes_list
-        result['env_vars'] = config.get('Env', [])
-        result['command'] = config.get('Cmd')
-        return result
-    
     # =========================================================================
     # READ OPERATIONS
     # =========================================================================
-    
+
     def get_container(self, name_or_id: str) -> Dict[str, Any]:
-        """
-        Get single container by name or ID.
-        
-        Args:
-            name_or_id: Container name or Docker ID
-        
-        Returns:
-            dict: Container details with full metadata
-        
-        Raises:
-            ContainerNotFoundError: Container doesn't exist
-        
-        Educational:
-            - Queries both database and Docker daemon
-            - Returns merged state (DB metadata + Docker runtime)
-            - CLI equivalent: docker inspect <container>
-        """
-        logger.debug(f"Getting container: {name_or_id}")
-        
-        # Try database first (faster)
-        container = self.db.query(Container).filter(
-            (Container.name == name_or_id) |
-            (Container.container_id == name_or_id),
-            Container.state != 'removed'
-        ).first()
-        
-        if not container:
-            raise ContainerNotFoundError(
-                f"Container '{name_or_id}' not found in database"
-            )
-        
-        # Get live state from Docker
-        try:
-            client = get_docker_client()
-            docker_container = client.containers.get(container.container_id)
-            
-            # Update database with live state (includes full metadata)
-            return self._sync_database_state(docker_container, container.environment)
-            
-        except NotFound:
-            # Container exists in DB but not in Docker (was removed externally)
-            logger.warning(
-                f"Container {name_or_id} in database but not in Docker daemon"
-            )
-            container.state = 'removed'
-            self.db.commit()
-            return container.to_dict()
-    
+        """One container by name or ID, read live. CLI equivalent: docker inspect <container>"""
+        docker_container = self._get_container(name_or_id)
+        return self._describe(docker_container, annotations.all_for(self.db, 'container'),
+                              frozenset(self._rollbackable_names()))
+
+    def _list(self, all: bool, environment: Optional[str], state: Optional[str],
+              managed_only: bool = False, unmanaged_only: bool = False) -> List[Dict[str, Any]]:
+        notes = annotations.all_for(self.db, 'container')
+        rollbackable = frozenset(self._rollbackable_names())
+        environment = normalize_environment(environment, strict=False) if environment else None
+
+        result = []
+        for docker_container in get_docker_client().containers.list(all=all):
+            data = self._describe(docker_container, notes, rollbackable)
+            if managed_only and not data['managed']:
+                continue
+            if unmanaged_only and data['managed']:
+                continue
+            # The environment filter only applies to managed containers; external ones have no environment
+            if environment and data['managed'] and data['environment'] != environment:
+                continue
+            if state and data['state'] != state:
+                continue
+            result.append(data)
+        return result
+
     def list_containers(
         self,
         all: bool = True,
         environment: Optional[str] = None,
         state: Optional[str] = None
     ) -> List[Dict[str, Any]]:
-        """
-        List containers with optional filtering.
-        
-        Args:
-            all: If True, include stopped containers
-            environment: Filter by environment tag
-            state: Filter by state (running, exited, etc.)
-        
-        Returns:
-            list: List of container dictionaries
-        
-        Educational:
-            - Database query is faster than Docker API for lists
-            - Filters applied at database level (efficient)
-            - CLI equivalent: docker ps -a --filter name=X
-        """
-        logger.debug(f"Listing containers: all={all}, env={environment}, state={state}")
-        
-        # Build query with filters
-        query = self.db.query(Container).filter(Container.state != 'removed')
-        
-        if not all:
-            query = query.filter(Container.state == 'running')
-        
-        if environment:
-            query = query.filter(Container.environment == environment)
-        
-        if state:
-            query = query.filter(Container.state == state)
-        
-        containers = query.all()
-        
-        # Convert to dicts and sync with Docker for live state
-        result = []
-        client = get_docker_client()
-        
-        for container in containers:
-            try:
-                docker_container = client.containers.get(container.container_id)
-                # Sync updates database and returns full metadata
-                result.append(self._sync_database_state(docker_container, container.environment))
-            except NotFound:
-                # Container removed externally
-                container.state = 'removed'
-                self.db.commit()
-            except Exception as e:
-                # Other errors - return stale data
-                logger.warning(f"Failed to sync container {container.name}: {e}")
-                result.append(container.to_dict())
-        
-        return result
-
-    @staticmethod
-    def _should_include_container(is_managed: bool, managed_only: bool, unmanaged_only: bool) -> bool:
-        if managed_only and not is_managed:
-            return False
-        if unmanaged_only and is_managed:
-            return False
-        return True
-
-    def _enrich_managed_container(
-        self, container_data: dict, container_id: str, attrs: dict, rollbackable_names: set
-    ) -> None:
-        db_container = self.db.query(Container).filter_by(container_id=container_id).first()
-        if db_container:
-            container_data['environment'] = db_container.environment
-            container_data['ports_json'] = db_container.ports_json
-            container_data['db_id'] = db_container.id
-            container_data['rollback_available'] = db_container.name in rollbackable_names
-            try:
-                container_data['ports'] = json.loads(db_container.ports_json or '[]')
-            except Exception:
-                container_data['ports'] = []
-        else:
-            container_data['ports'] = self._extract_port_list(attrs.get('NetworkSettings', {}))
-            container_data['environment'] = None
+        """Containers DockerMate manages. CLI equivalent: docker ps -a --filter label=com.dockermate.managed=true"""
+        return self._list(all, environment, state, managed_only=True)
 
     def list_all_docker_containers(
         self,
@@ -890,219 +834,59 @@ class ContainerManager:
         unmanaged_only: bool = False
     ) -> List[Dict[str, Any]]:
         """
-        List ALL containers from Docker daemon, not just DockerMate-managed.
-
-        FEATURE-005: Shows both managed and external containers with distinction.
-
-        This method queries Docker directly for all containers and cross-references
-        with the database to identify which are managed by DockerMate.
-
-        DockerMate's own container is shown as EXTERNAL (no action buttons) which
-        protects it from accidental damage while keeping UI simple (KISS principle).
-
-        Args:
-            all: If True, include stopped containers (default: True)
-            environment: Filter by environment tag (only for managed containers)
-            managed_only: If True, only show DockerMate-managed containers
-            unmanaged_only: If True, only show external containers
-
-        Returns:
-            list: List of container dictionaries with 'managed' flag
-
-        Educational:
-            - Queries Docker daemon for all containers on host
-            - Cross-references with database to identify managed containers
-            - DockerMate container appears as external (protected from actions)
-            - Shows both managed and external containers with distinction
-            - CLI equivalent: docker ps -a
+        Every container on the host with a 'managed' flag. DockerMate's own container shows
+        up as external (no action buttons), which keeps it safe from accidental damage.
+        CLI equivalent: docker ps -a
         """
-        logger.debug(f"Listing all Docker containers: all={all}, env={environment}")
+        return self._list(all, environment, None, managed_only=managed_only, unmanaged_only=unmanaged_only)
 
-        client = get_docker_client()
-
-        # Get all containers from Docker daemon
-        docker_containers = client.containers.list(all=all)
-
-        # Get managed container IDs from database
-        managed_ids = {c.container_id for c in self.db.query(Container).all()}
-
-        # Bulk-fetch container names that have at least one successful update
-        # (used to set rollback_available flag without N+1 queries)
-        from backend.models.update_history import UpdateHistory
-        rollbackable_names = {
-            row.container_name for row in
-            self.db.query(UpdateHistory.container_name)
-            .filter(UpdateHistory.status == 'success')
-            .distinct()
-        }
-
-        result = []
-        for docker_container in docker_containers:
-            # KISS: Show ALL containers including DockerMate
-            # DockerMate will appear as external (no action buttons = protected)
-
-            container_id = docker_container.id
-            is_managed = container_id in managed_ids
-
-            if not self._should_include_container(is_managed, managed_only, unmanaged_only):
+    def used_host_ports(self, exclude_container: Optional[str] = None) -> Dict[int, str]:
+        """Host ports claimed by containers that are running or about to run: {port: container name}."""
+        claimed: Dict[int, str] = {}
+        for docker_container in get_docker_client().containers.list(all=True):
+            if docker_container.status not in ('running', 'created', 'restarting', 'paused'):
                 continue
-
-            # Build basic container data
-            attrs = docker_container.attrs
-            config = attrs.get('Config', {})
-
-            container_data = {
-                'container_id': container_id,
-                'name': docker_container.name,
-                'image_name': config.get('Image', ''),
-                'state': docker_container.status,
-                'managed': is_managed,
-                'created_at': attrs.get('Created', ''),
-                'labels': docker_container.labels or {}
-            }
-
-            # Augment container data with metadata
-            if is_managed:
-                self._enrich_managed_container(container_data, container_id, attrs, rollbackable_names)
-            else:
-                container_data['ports'] = self._extract_port_list(attrs.get('NetworkSettings', {}))
-                container_data['environment'] = None
-
-            # Apply environment filter (only for managed containers)
-            # External containers (is_managed=False) are not filtered by environment
-            if environment and is_managed and container_data.get('environment') != environment:
+            if exclude_container and exclude_container in (docker_container.id, docker_container.name.lstrip('/')):
                 continue
-
-            result.append(container_data)
-
-        return result
-
-    def sync_managed_containers_to_database(self) -> Dict[str, Any]:
-        """
-        Sync containers with DockerMate labels to database.
-
-        CRITICAL: Recovers managed containers after database reset/migration.
-        Searches for containers with 'com.dockermate.managed=true' label
-        that are not in the database and adds them.
-
-        This solves the issue where:
-        - Database is reset/migrated
-        - Previously managed containers still exist in Docker
-        - But they're not in the database anymore
-        - So they appear as "external" instead of "managed"
-
-        Returns:
-            dict: Sync results with counts of recovered containers
-
-        Educational:
-            - Docker labels persist with containers
-            - Database can be recreated from Docker labels
-            - Critical for upgrades/migrations
-            - CLI equivalent: docker ps --filter "label=com.dockermate.managed=true"
-        """
-        logger.info("Starting container sync to database...")
-
-        client = get_docker_client()
-        docker_containers = client.containers.list(all=True)
-
-        # Get existing container IDs from database
-        existing_ids = {c.container_id for c in self.db.query(Container).all()}
-
-        recovered = []
-        skipped = []
-
-        for docker_container in docker_containers:
-            container_id = docker_container.id
-            labels = docker_container.labels or {}
-
-            # Skip if already in database
-            if container_id in existing_ids:
-                continue
-
-            # Check if this container was managed by DockerMate
-            if labels.get('com.dockermate.managed') == 'true':
-                logger.info(f"Recovering managed container: {docker_container.name}")
-
-                # Extract environment from labels if available
-                environment = labels.get('com.dockermate.environment')
-
-                # Sync to database
-                container_data = self._sync_database_state(docker_container, environment)
-                recovered.append(container_data)
-            else:
-                skipped.append(docker_container.name)
-
-        logger.info(f"Sync complete: {len(recovered)} containers recovered, {len(skipped)} external containers skipped")
-
-        return {
-            'recovered': len(recovered),
-            'skipped': len(skipped),
-            'recovered_containers': [c['name'] for c in recovered]
-        }
+            bindings = docker_container.attrs.get('HostConfig', {}).get('PortBindings') or {}
+            for host_bindings in bindings.values():
+                for binding in host_bindings or []:
+                    try:
+                        claimed[int(binding.get('HostPort', 0))] = docker_container.name.lstrip('/')
+                    except (TypeError, ValueError):
+                        continue
+        return claimed
 
     # =========================================================================
-    # IMPORT OPERATION  (FEAT-012)
+    # ADOPT (a note; Docker is unchanged)
     # =========================================================================
 
     @docker_operation
     def import_container(self, container_id: str) -> Dict[str, Any]:
         """
-        Import an unmanaged (external) container into DockerMate by writing
-        its current Docker state into the database.  No Docker-side changes
-        are made — the container keeps running exactly as it was.
-
-        Note: imported containers are metadata-only.  They will NOT survive
-        a DB reset because they lack the com.dockermate.managed label.  This
-        matches the network adopt pattern (FEAT-017).
-
-        Args:
-            container_id: Full Docker container ID (short IDs are not accepted
-                          to avoid ambiguity with containers whose names look
-                          like hex strings).
-
-        Returns:
-            dict: { container_id, name, image_name, state, status: 'imported' }
+        Adopt an external container: DockerMate starts managing it. Nothing changes in Docker,
+        so the adoption is only a note and does not survive deleting DockerMate's database
+        (containers DockerMate created carry a label and do).
 
         Raises:
-            ContainerNotFoundError: ID not in Docker daemon.
-            ContainerOperationError: container is the DockerMate app itself,
-                or is already managed (already in the DB).
+            ContainerNotFoundError: no such container
+            ContainerOperationError: it is DockerMate itself, or is already managed
         """
-        # 1. Reject if already managed (already in DB)
-        existing = self.db.query(Container).filter(
-            Container.container_id == container_id
-        ).first()
-        if existing:
-            raise ContainerOperationError(
-                f"Container '{container_id}' is already managed by DockerMate"
-            )
-
-        # 2. Fetch from Docker
-        client = get_docker_client()
-        try:
-            docker_container = client.containers.get(container_id)
-        except NotFound:
-            raise ContainerNotFoundError(
-                f"Container '{container_id}' not found in Docker daemon"
-            )
-
-        # 3. Reject DockerMate's own container
+        docker_container = self._get_container(container_id)
         name = docker_container.name.lstrip('/')
         if name in ('dockermate', 'dockermate-dev', 'dockermate-prod'):
-            raise ContainerOperationError(
-                "Cannot import the DockerMate container itself"
-            )
+            raise ContainerOperationError("Cannot import the DockerMate container itself")
+        if self._is_managed(docker_container):
+            raise ContainerOperationError(f"Container '{name}' is already managed by DockerMate")
 
-        # 4. Sync into DB (creates a new Container row with full metadata)
-        container_data = self._sync_database_state(docker_container)
-
-        logger.info(f"Imported external container: {name} ({container_id[:12]}…)")
+        annotations.set_value(self.db, 'container', name, 'managed', 'true')
+        logger.info(f"Adopted external container: {name}")
         return {
             'container_id': docker_container.id,
-            'name':         name,
-            'image_name':   container_data.get('image_name', ''),
-            'state':        container_data.get('state', ''),
-            'status':       'imported'
+            'name': name,
+            'image_name': docker_container.attrs.get('Config', {}).get('Image', ''),
+            'state': docker_container.status,
+            'status': 'imported',
         }
 
     # =========================================================================
@@ -1111,84 +895,25 @@ class ContainerManager:
 
     def update_container(self, name_or_id: str, **kwargs) -> Dict[str, Any]:
         """
-        Update container (Phase 1: labels only).
-        
-        Args:
-            name_or_id: Container name or ID
-            **kwargs: Update fields (currently only 'labels' supported)
-        
-        Returns:
-            dict: Updated container details
-        
-        Raises:
-            ValidationError: Invalid update request
-            ContainerNotFoundError: Container doesn't exist
-            ContainerOperationError: Update failed
-        
-        Educational:
-            - Phase 1 only supports non-destructive label updates
-            - Full updates require container recreation (Phase 2)
-            - CLI equivalent: docker update --label key=value <container>
+        Update container metadata: the environment tag (a note). Docker cannot change
+        labels in place, so label updates are not supported.
         """
-        logger.info(f"Updating container: {name_or_id}")
-        logger.info(f"Update kwargs: {kwargs}")
-
-        # Phase 1: Only labels and environment supported
-        allowed_fields = {'labels', 'environment'}
-        provided_fields = set(kwargs.keys())
-        unsupported = provided_fields - allowed_fields
-
+        unsupported = set(kwargs) - {'labels', 'environment'}
         if unsupported:
             raise ValidationError(
-                f"Unsupported update fields: {', '.join(unsupported)}. "
-                f"Phase 1 only supports: {', '.join(allowed_fields)}"
+                f"Unsupported update fields: {', '.join(sorted(unsupported))}. "
+                f"Only 'environment' can be changed in place"
             )
-
-        # Get container
-        container = self.db.query(Container).filter(
-            (Container.name == name_or_id) |
-            (Container.container_id == name_or_id),
-            Container.state != 'removed'
-        ).first()
-
-        if not container:
-            raise ContainerNotFoundError(f"Container '{name_or_id}' not found")
-
-        # Handle environment update (database-only, no Docker changes needed)
-        if 'environment' in kwargs:
-            logger.info(f"Environment update detected: {kwargs['environment']}")
-            container.environment = kwargs['environment']
-            self.db.commit()
-            logger.info(f"Updated environment for container {name_or_id} to: {kwargs['environment']}")
-
-            # If only environment was updated, return the container data
-            if 'labels' not in kwargs:
-                logger.info("Only environment was updated, returning early")
-                self.db.refresh(container)
-                return container.to_dict()
-            else:
-                logger.info("Both environment and labels were provided")
-
-        # Update labels via Docker API
         if 'labels' in kwargs:
-            # Docker SDK doesn't support label updates directly
-            # We'd need to use low-level API or recreate container
-            logger.warning("Label updates require container recreation (Phase 2)")
             raise ValidationError("Label updates not yet implemented (Phase 2)")
 
-        # If we got here without updating anything, sync and return current state
-        client = get_docker_client()
-        try:
-            docker_container = client.containers.get(container.container_id)
-            return self._sync_database_state(docker_container, container.environment)
-            
-        except NotFound:
-            raise ContainerNotFoundError(
-                f"Container '{name_or_id}' not found in Docker daemon"
-            )
-        except APIError as e:
-            raise ContainerOperationError(f"Failed to update container: {e.explanation}")
-    
+        docker_container = self._get_managed(name_or_id)
+        if 'environment' in kwargs:
+            environment = normalize_environment(kwargs['environment'])
+            annotations.set_value(self.db, 'container', docker_container.name.lstrip('/'), 'environment', environment or '')
+        return self._describe(docker_container, annotations.all_for(self.db, 'container'),
+                              frozenset(self._rollbackable_names()))
+
     # =========================================================================
     # RECREATE CORE  (shared by update / retag / reconfigure / rollback)
     # =========================================================================
@@ -1280,16 +1005,16 @@ class ContainerManager:
         container on it. An UpdateHistory row stores the old image ID, so
         rollback works even when the tag has moved.
         """
-        db_container = self._resolve_container_from_db(name_or_id)
+        target = self._resolve_managed(name_or_id)
         client = get_docker_client()
 
         try:
-            old_docker = client.containers.get(db_container.container_id)
+            old_docker = client.containers.get(target.container_id)
         except NotFound:
             raise ContainerNotFoundError(f"Container '{name_or_id}' not found in Docker daemon")
 
         cfg = self._read_docker_recreate_config(old_docker.attrs)
-        old_image_name = old_docker.attrs.get('Config', {}).get('Image', db_container.image_name)
+        old_image_name = old_docker.attrs.get('Config', {}).get('Image', target.image_name)
         repo, current_tag = old_image_name.rsplit(':', 1) if ':' in old_image_name else (old_image_name, 'latest')
         tag = new_tag or current_tag
         new_image_name = f"{repo}:{tag}"
@@ -1297,11 +1022,11 @@ class ContainerManager:
         old_digest = self._image_digest(client, old_image_id) if old_image_id else None
 
         def fail(error: Exception, message: str):
-            self._record_update_history(db_container, old_image_name, new_image_name,
+            self._record_update_history(target, old_image_name, new_image_name,
                                         old_image_id=old_image_id, status='failed', error=str(error))
             raise ContainerOperationError(message)
 
-        logger.info(f"Pulling {new_image_name} for {db_container.name}…")
+        logger.info(f"Pulling {new_image_name} for {target.name}…")
         try:
             new_image_obj = client.images.pull(repo, tag=tag)
             new_digest = new_image_obj.attrs.get('RepoDigests', [None])[0]
@@ -1309,21 +1034,20 @@ class ContainerManager:
             fail(e, f"Pull failed: {e.explanation}")
 
         try:
-            new_docker = self._replace_container(client, old_docker, db_container.name, new_image_name, cfg)
+            new_docker = self._replace_container(client, old_docker, target.name, new_image_name, cfg)
         except ContainerOperationError as e:
             fail(e, str(e))
 
         new_docker.reload()
-        self._sync_database_state(new_docker, db_container.environment)
         self._record_update_history(
-            db_container, old_image_name, new_image_name, old_image_id=old_image_id,
+            target, old_image_name, new_image_name, old_image_id=old_image_id,
             old_digest=old_digest, new_digest=new_digest, status='success'
         )
 
-        logger.info(f"Container '{db_container.name}' now on {new_image_name} (was {old_image_name})")
+        logger.info(f"Container '{target.name}' now on {new_image_name} (was {old_image_name})")
         return {
             'container_id': new_docker.id,
-            'name': db_container.name,
+            'name': target.name,
             'old_image': old_image_name,
             'new_image': new_image_name,
             'status': 'success',
@@ -1401,32 +1125,31 @@ class ContainerManager:
         CLI Equivalent:
             docker stop <c> && docker rm <c> && docker run [new config] <image>
         """
-        db_container = self._resolve_container_from_db(name_or_id)
+        target = self._resolve_managed(name_or_id)
         client = get_docker_client()
 
         try:
-            old_docker = client.containers.get(db_container.container_id)
+            old_docker = client.containers.get(target.container_id)
         except NotFound:
             raise ContainerNotFoundError(f"Container '{name_or_id}' not found in Docker daemon")
 
         cfg = self._read_docker_recreate_config(old_docker.attrs)
-        image = old_docker.attrs.get('Config', {}).get('Image', db_container.image_name)
+        image = old_docker.attrs.get('Config', {}).get('Image', target.image_name)
         changes = self._apply_recreate_overrides(
             cfg, ports, volumes, environment, networks, restart_policy, cpu_limit, memory_limit, labels
         )
 
-        logger.info(f"Reconfiguring container '{db_container.name}': {', '.join(changes) or 'no changes'}")
-        new_docker = self._replace_container(client, old_docker, db_container.name, image, cfg)
+        logger.info(f"Reconfiguring container '{target.name}': {', '.join(changes) or 'no changes'}")
+        new_docker = self._replace_container(client, old_docker, target.name, image, cfg)
 
         new_docker.reload()
-        self._sync_database_state(new_docker, db_container.environment)
 
-        logger.info(f"Container '{db_container.name}' reconfigured successfully. Changes: {', '.join(changes)}")
+        logger.info(f"Container '{target.name}' reconfigured successfully. Changes: {', '.join(changes)}")
         return {
             'container_id': new_docker.id,
-            'name': db_container.name,
+            'name': target.name,
             'changes': changes,
-            'old_container_id': db_container.container_id,
+            'old_container_id': target.container_id,
             'status': 'success',
             'message': f"Container reconfigured: {', '.join(changes)}",
         }
@@ -1452,18 +1175,18 @@ class ContainerManager:
         """
         from backend.models.update_history import UpdateHistory
 
-        db_container = self._resolve_container_from_db(name_or_id)
+        target = self._resolve_managed(name_or_id)
         # Reconfigure rows (same image, no saved ID) are not rollback targets.
         history = (
             self.db.query(UpdateHistory)
-            .filter(UpdateHistory.container_name == db_container.name)
+            .filter(UpdateHistory.container_name == target.name)
             .filter(UpdateHistory.status == 'success')
             .filter(UpdateHistory.old_image_id.isnot(None) | (UpdateHistory.old_image != UpdateHistory.new_image))
             .order_by(UpdateHistory.updated_at.desc(), UpdateHistory.id.desc())
             .first()
         )
         if not history:
-            raise ValidationError(f"No update history found for '{db_container.name}' — nothing to roll back")
+            raise ValidationError(f"No update history found for '{target.name}' — nothing to roll back")
 
         target_image = history.old_image
         client = get_docker_client()
@@ -1482,30 +1205,29 @@ class ContainerManager:
             raise ContainerOperationError(f"Could not restore tag '{target_image}': {e.explanation}")
 
         try:
-            current_docker = client.containers.get(db_container.container_id)
+            current_docker = client.containers.get(target.container_id)
         except NotFound:
             raise ContainerNotFoundError(f"Container '{name_or_id}' not in Docker daemon")
 
         cfg = self._read_docker_recreate_config(current_docker.attrs)
-        current_image = current_docker.attrs.get('Config', {}).get('Image', db_container.image_name)
+        current_image = current_docker.attrs.get('Config', {}).get('Image', target.image_name)
         current_image_id = current_docker.attrs.get('Image')
 
-        new_docker = self._replace_container(client, current_docker, db_container.name, target_image, cfg)
+        new_docker = self._replace_container(client, current_docker, target.name, target_image, cfg)
 
         new_docker.reload()
-        self._sync_database_state(new_docker, db_container.environment)
 
         history.status = 'rolled_back'
         self.db.commit()
         self._record_update_history(
-            db_container, current_image, target_image, old_image_id=current_image_id,
+            target, current_image, target_image, old_image_id=current_image_id,
             old_digest=history.new_digest, new_digest=history.old_digest, status='success'
         )
 
-        logger.info(f"Container '{db_container.name}' rolled back to {target_image}")
+        logger.info(f"Container '{target.name}' rolled back to {target_image}")
         return {
             'container_id': new_docker.id,
-            'name': db_container.name,
+            'name': target.name,
             'rolled_back_to': target_image,
             'status': 'success',
         }
@@ -1514,14 +1236,14 @@ class ContainerManager:
     # HELPER: record update history
     # =========================================================================
 
-    def _record_update_history(self, db_container, old_image: str, new_image: str,
+    def _record_update_history(self, target, old_image: str, new_image: str,
                                old_image_id: str = None, old_digest: str = None,
                                new_digest: str = None, status: str = 'success', error: str = None):
         """Write a single UpdateHistory row."""
         from backend.models.update_history import UpdateHistory
         record = UpdateHistory(
-            container_id=db_container.container_id,
-            container_name=db_container.name,
+            container_id=target.container_id,
+            container_name=target.name,
             old_image=old_image,
             new_image=new_image,
             old_image_id=old_image_id,
@@ -1545,271 +1267,70 @@ class ContainerManager:
         remove_volumes: bool = False
     ) -> Dict[str, str]:
         """
-        Delete container (stop if running, then remove).
-        
-        Args:
-            name_or_id: Container name or ID
-            force: Force remove running container
-            remove_volumes: Remove associated volumes
-        
-        Returns:
-            dict: Deletion status
-        
+        Remove a container (and our notes about it).
+
         Raises:
-            ContainerNotFoundError: Container doesn't exist
-            ContainerOperationError: Deletion failed
-        
-        Educational:
-            - Checks if container is running before removal
-            - force=True equivalent to docker rm -f
-            - remove_volumes=True equivalent to docker rm -v
-            - CLI equivalent: docker rm [-f] [-v] <container>
+            ContainerNotFoundError: not found, or not managed by DockerMate
+            ValidationError: running and force is False
+            ContainerOperationError: Docker refused
+
+        CLI equivalent: docker rm [-f] [-v] <container>
         """
         logger.info(f"Deleting container: {name_or_id} (force={force}, remove_volumes={remove_volumes})")
-        
-        # Get container from database
-        container = self.db.query(Container).filter(
-            (Container.name == name_or_id) |
-            (Container.container_id == name_or_id),
-            Container.state != 'removed'
-        ).first()
-        
-        if not container:
-            raise ContainerNotFoundError(f"Container '{name_or_id}' not found")
-        
-        # Remove from Docker
-        client = get_docker_client()
+        docker_container = self._get_managed(name_or_id)
+        name = docker_container.name.lstrip('/')
+
+        if docker_container.status == 'running' and not force:
+            raise ValidationError(f"Container '{name_or_id}' is running. Stop it first or use force=True")
         try:
-            docker_container = client.containers.get(container.container_id)
-            
-            # Check if running (safety check)
-            if docker_container.status == 'running' and not force:
-                raise ValidationError(
-                    f"Container '{name_or_id}' is running. "
-                    f"Stop it first or use force=True"
-                )
-            
-            # Remove container
             docker_container.remove(force=force, v=remove_volumes)
-            logger.info(f"Container removed from Docker: {name_or_id}")
-            
         except NotFound:
-            logger.warning(
-                f"Container {name_or_id} not found in Docker (already removed)"
-            )
+            logger.warning(f"Container {name_or_id} not found in Docker (already removed)")
         except APIError as e:
-            raise ContainerOperationError(
-                f"Failed to remove container {name_or_id}: {e.explanation}"
-            )
-        
-        # Update database state
-        container.state = 'removed'
-        container.stopped_at = utcnow()
-        container.updated_at = utcnow()
-        self.db.commit()
-        
-        logger.info(f"Container deletion complete: {name_or_id}")
+            raise ContainerOperationError(f"Failed to remove container {name_or_id}: {e.explanation}")
+
+        annotations.forget(self.db, 'container', name)
         return {
             'status': 'removed',
-            'name': container.name,
-            'message': f"Container '{container.name}' successfully removed"
+            'name': name,
+            'message': f"Container '{name}' successfully removed"
         }
-    
+
     # =========================================================================
     # LIFECYCLE OPERATIONS
     # =========================================================================
-    
+
+    def _lifecycle(self, name_or_id: str, verb: str, act) -> Dict[str, Any]:
+        """Run start/stop/restart on a managed container and return its fresh state."""
+        docker_container = self._get_managed(name_or_id)
+        try:
+            act(docker_container)
+            docker_container.reload()
+        except NotFound:
+            raise ContainerNotFoundError(f"Container '{name_or_id}' not found in Docker daemon")
+        except APIError as e:
+            raise ContainerOperationError(f"Failed to {verb} container {name_or_id}: {e.explanation}")
+        logger.info(f"Container {verb}: {name_or_id}")
+        return self._describe(docker_container, annotations.all_for(self.db, 'container'),
+                              frozenset(self._rollbackable_names()))
+
     @docker_operation
     def start_container(self, name_or_id: str) -> Dict[str, Any]:
-        """
-        Start a stopped container.
-        
-        Args:
-            name_or_id: Container name or ID
-        
-        Returns:
-            dict: Updated container details
-        
-        Raises:
-            ContainerNotFoundError: Container doesn't exist
-            ContainerOperationError: Start failed
-        
-        Educational:
-            - Can only start containers in 'created' or 'exited' state
-            - Updates started_at timestamp
-            - CLI equivalent: docker start <container>
-        """
-        logger.info(f"Starting container: {name_or_id}")
-        
-        # Get container
-        container = self.db.query(Container).filter(
-            (Container.name == name_or_id) |
-            (Container.container_id == name_or_id),
-            Container.state != 'removed'
-        ).first()
-        
-        if not container:
-            raise ContainerNotFoundError(f"Container '{name_or_id}' not found")
-        
-        # Start via Docker
-        client = get_docker_client()
-        try:
-            docker_container = client.containers.get(container.container_id)
-            
-            # Check current state
-            if docker_container.status == 'running':
-                logger.warning(f"Container {name_or_id} is already running")
-                return self._sync_database_state(docker_container, container.environment)
-            
-            # Start container
-            docker_container.start()
-            logger.info(f"Container started: {name_or_id}")
-            
-            # Update database
-            container.state = 'running'
-            container.started_at = utcnow()
-            container.updated_at = utcnow()
-            self.db.commit()
-            
-            # Sync and return state
-            return self._sync_database_state(docker_container, container.environment)
-            
-        except NotFound:
-            raise ContainerNotFoundError(
-                f"Container '{name_or_id}' not found in Docker daemon"
-            )
-        except APIError as e:
-            raise ContainerOperationError(
-                f"Failed to start container {name_or_id}: {e.explanation}"
-            )
-    
+        """Start a stopped container (a running one is left alone). CLI equivalent: docker start <container>"""
+        def act(c):
+            if c.status != 'running':
+                c.start()
+        return self._lifecycle(name_or_id, 'start', act)
+
     @docker_operation
     def stop_container(self, name_or_id: str, timeout: int = 10) -> Dict[str, Any]:
-        """
-        Stop a running container.
-        
-        Args:
-            name_or_id: Container name or ID
-            timeout: Seconds to wait before force kill
-        
-        Returns:
-            dict: Updated container details
-        
-        Raises:
-            ContainerNotFoundError: Container doesn't exist
-            ContainerOperationError: Stop failed
-        
-        Educational:
-            - Sends SIGTERM, waits timeout, then SIGKILL
-            - Updates stopped_at timestamp
-            - CLI equivalent: docker stop -t <timeout> <container>
-        """
-        logger.info(f"Stopping container: {name_or_id} (timeout={timeout}s)")
-        
-        # Get container
-        container = self.db.query(Container).filter(
-            (Container.name == name_or_id) |
-            (Container.container_id == name_or_id),
-            Container.state != 'removed'
-        ).first()
-        
-        if not container:
-            raise ContainerNotFoundError(f"Container '{name_or_id}' not found")
-        
-        # Stop via Docker
-        client = get_docker_client()
-        try:
-            docker_container = client.containers.get(container.container_id)
-            
-            # Check current state
-            if docker_container.status != 'running':
-                logger.warning(f"Container {name_or_id} is not running")
-                return self._sync_database_state(docker_container, container.environment)
-            
-            # Stop container
-            docker_container.stop(timeout=timeout)
-            logger.info(f"Container stopped: {name_or_id}")
-            
-            # Update database
-            container.state = 'exited'
-            container.stopped_at = utcnow()
-            container.updated_at = utcnow()
-            self.db.commit()
-            
-            # Sync and return state
-            return self._sync_database_state(docker_container, container.environment)
-            
-        except NotFound:
-            raise ContainerNotFoundError(
-                f"Container '{name_or_id}' not found in Docker daemon"
-            )
-        except APIError as e:
-            raise ContainerOperationError(
-                f"Failed to stop container {name_or_id}: {e.explanation}"
-            )
-    
+        """Stop a running container: SIGTERM, then SIGKILL after *timeout* seconds. CLI: docker stop -t <timeout> <container>"""
+        def act(c):
+            if c.status == 'running':
+                c.stop(timeout=timeout)
+        return self._lifecycle(name_or_id, 'stop', act)
+
     @docker_operation
     def restart_container(self, name_or_id: str, timeout: int = 10) -> Dict[str, Any]:
-        """
-        Restart a container (stop + start).
-        
-        Args:
-            name_or_id: Container name or ID
-            timeout: Seconds to wait before force kill during stop
-        
-        Returns:
-            dict: Updated container details
-        
-        Raises:
-            ContainerNotFoundError: Container doesn't exist
-            ContainerOperationError: Restart failed
-        
-        Educational:
-            - Equivalent to stop + start sequence
-            - Uses Docker's atomic restart operation
-            - Updates timestamps
-            - CLI equivalent: docker restart -t <timeout> <container>
-        """
-        logger.info(f"Restarting container: {name_or_id} (timeout={timeout}s)")
-        
-        # Get container
-        container = self.db.query(Container).filter(
-            (Container.name == name_or_id) |
-            (Container.container_id == name_or_id),
-            Container.state != 'removed'
-        ).first()
-        
-        if not container:
-            raise ContainerNotFoundError(f"Container '{name_or_id}' not found")
-        
-        # Restart via Docker
-        client = get_docker_client()
-        try:
-            # Use list with all=True to reliably get stopped containers
-            containers = client.containers.list(all=True, filters={"id": container.container_id})
-            if not containers:
-                raise NotFound(f"Container {container.container_id} not found")
-            docker_container = containers[0]
-            docker_container.reload()  # Ensure we have latest state
-            
-            # Restart container
-            docker_container.restart(timeout=timeout)
-            logger.info(f"Container restarted: {name_or_id}")
-            
-            # Update database
-            container.state = 'running'
-            container.started_at = utcnow()
-            container.updated_at = utcnow()
-            self.db.commit()
-            
-            # Sync and return state
-            return self._sync_database_state(docker_container, container.environment)
-            
-        except NotFound:
-            raise ContainerNotFoundError(
-                f"Container '{name_or_id}' not found in Docker daemon"
-            )
-        except APIError as e:
-            raise ContainerOperationError(
-                f"Failed to restart container {name_or_id}: {e.explanation}"
-            )
+        """Restart a container. CLI equivalent: docker restart -t <timeout> <container>"""
+        return self._lifecycle(name_or_id, 'restart', lambda c: c.restart(timeout=timeout))

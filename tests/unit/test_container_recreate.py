@@ -3,12 +3,12 @@ Regression tests for the shared recreate flow in ContainerManager
 (update / retag / reconfigure / rollback). Mocked Docker, no daemon needed.
 """
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
 import pytest
 from docker.errors import APIError
 
-from backend.models.container import Container
 from backend.models.update_history import UpdateHistory
 from backend.services.container_manager import ContainerManager
 from backend.utils.exceptions import ContainerOperationError
@@ -50,7 +50,6 @@ def test_recreate_keeps_custom_network_and_removes_old_on_success():
 def test_rollback_uses_saved_image_id_when_tag_moved(mock_get_client, test_db_session):
     """Same-tag update: rollback must go to the saved old image ID, not the moved tag."""
     db = test_db_session
-    db.add(Container(container_id='c1', name='web', state='running', image_name='nginx:latest'))
     db.add(UpdateHistory(
         container_id='c1', container_name='web', old_image='nginx:latest',
         new_image='nginx:latest', old_image_id='sha256:old', status='success',
@@ -66,8 +65,9 @@ def test_rollback_uses_saved_image_id_when_tag_moved(mock_get_client, test_db_se
     mock_get_client.return_value = client
 
     manager = ContainerManager(db=db)
+    manager._resolve_managed = MagicMock(
+        return_value=SimpleNamespace(container_id='c1', name='web', image_name='nginx:latest'))
     manager._replace_container = MagicMock(return_value=MagicMock(id='new-id'))
-    manager._sync_database_state = MagicMock()
 
     result = manager.rollback_container('web')
 

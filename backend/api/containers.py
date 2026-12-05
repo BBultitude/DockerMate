@@ -54,7 +54,7 @@ from typing import Dict, Any, Optional, List
 from flask import Blueprint, request, jsonify
 
 from backend.auth.middleware import require_auth
-from backend.services.container_manager import ContainerManager
+from backend.services.container_manager import ContainerManager, PROTECTED_ENVIRONMENT, normalize_environment
 from backend.utils.docker_client import get_docker_client
 from backend.utils.exceptions import (
     ContainerNotFoundError,
@@ -62,8 +62,6 @@ from backend.utils.exceptions import (
     ValidationError,
     DockerConnectionError
 )
-from backend.models.database import SessionLocal
-from backend.models.container import Container
 from backend.services.image_manager import ImageManager
 from backend.models.update_history import UpdateHistory
 from backend.extensions import mutation_limit
@@ -77,6 +75,15 @@ _DOCKER_CONN_ERROR = "Cannot connect to Docker daemon"
 # =============================================================================
 # Validation Helpers
 # =============================================================================
+
+def _confirm_arg() -> Optional[str]:
+    """The container name repeated to confirm an action on a protected (prod) container.
+
+    Sent as ?confirm=<name> or as "confirm" in a JSON body.
+    """
+    body = request.get_json(silent=True)
+    return request.args.get('confirm') or (body.get('confirm') if isinstance(body, dict) else None)
+
 
 def validate_create_request(data: Dict[str, Any]) -> None:
     """Validate container creation request data. Raises ValidationError on failure."""
@@ -187,55 +194,24 @@ def _check_port_conflicts(ports: Dict[str, int], exclude_container_id: Optional[
         - Shows which container is using the port
         - Provides clear remediation guidance
     """
-    db = SessionLocal()
-    try:
-        requested_host_ports = {int(host_port) for host_port in ports.values()}
-
-        query = db.query(Container).filter(
-            Container.state.in_(['running', 'created', 'restarting']),
-            Container.ports_json.isnot(None)
+    requested = {int(host_port) for host_port in ports.values()}
+    with ContainerManager() as manager:
+        claimed = manager.used_host_ports(exclude_container=exclude_container_id)
+    conflicts = [f"Port {port} (used by {claimed[port]})" for port in sorted(requested) if port in claimed]
+    if conflicts:
+        raise ValidationError(
+            f"Port conflict detected: {', '.join(conflicts)}. "
+            f"Stop or remove the conflicting container(s) first."
         )
-        if exclude_container_id:
-            query = query.filter(Container.container_id != exclude_container_id)
-
-        existing_containers = query.all()
-        conflicts = []
-        for container in existing_containers:
-            if container.ports_json:
-                try:
-                    existing_ports = json.loads(container.ports_json)
-                    for port_mapping in existing_ports:
-                        existing_host_port = int(port_mapping.get('host', 0))
-                        if existing_host_port in requested_host_ports:
-                            conflicts.append({
-                                'port': existing_host_port,
-                                'container_name': container.name,
-                                'container_id': container.container_id[:12]
-                            })
-                except (ValueError, TypeError):
-                    continue
-        
-        # Raise error if conflicts found
-        if conflicts:
-            conflict_details = [
-                f"Port {c['port']} (used by {c['container_name']})"
-                for c in conflicts
-            ]
-            raise ValidationError(
-                f"Port conflict detected: {', '.join(conflict_details)}. "
-                f"Stop or remove the conflicting container(s) first."
-            )
-    
-    finally:
-        db.close()
 
 
 def validate_update_request(data: Dict[str, Any]) -> None:
     """Validate container update request (Phase 1: labels and environment only)."""
-    if not data:
+    fields = set(data or {}) - {'confirm'}  # 'confirm' only accompanies a change, it is not one
+    if not fields:
         raise ValidationError("Update request body cannot be empty")
 
-    unsupported = set(data.keys()) - {'labels', 'environment'}
+    unsupported = fields - {'labels', 'environment'}
     if unsupported:
         raise ValidationError(
             f"Unsupported update fields: {', '.join(unsupported)}. "
@@ -260,15 +236,10 @@ def _validate_labels_format(labels) -> None:
 
 
 def _validate_environment_value(environment) -> None:
-    """Validate the environment field: must be a string from the allowed set, or null."""
+    """Validate the environment field: dev, test or prod (case-insensitive), or null to clear it."""
     if environment is not None and not isinstance(environment, str):
         raise ValidationError("Environment must be a string or null")
-    if environment:
-        valid_environments = ['dev', 'test', 'staging', 'prod', 'uat']
-        if environment.lower() not in valid_environments:
-            raise ValidationError(
-                f"Invalid environment. Must be one of: {', '.join(valid_environments)} (case-insensitive)"
-            )
+    normalize_environment(environment)  # raises ValidationError for anything else
 
 
 # =============================================================================
@@ -827,6 +798,7 @@ def update_container(container_id: str):
             if 'environment' in data:
                 update_kwargs['environment'] = data['environment']
 
+            manager.require_confirm(container_id, _confirm_arg())
             container = manager.update_container(
                 container_id,
                 **update_kwargs
@@ -930,6 +902,7 @@ def delete_container(container_id: str):
         
         # Delete container via service
         with ContainerManager() as manager:
+            manager.require_confirm(container_id, _confirm_arg())
             result = manager.delete_container(
                 container_id,
                 force=force,
@@ -1136,6 +1109,7 @@ def stop_container(container_id: str):
 
         # Stop container via service
         with ContainerManager() as manager:
+            manager.require_confirm(container_id, _confirm_arg())
             container = manager.stop_container(container_id, timeout=timeout)
         
         logger.info(f"Container stopped via API: {container_id} (timeout={timeout}s)")
@@ -1243,6 +1217,7 @@ def restart_container(container_id: str):
 
         # Restart container via service
         with ContainerManager() as manager:
+            manager.require_confirm(container_id, _confirm_arg())
             container = manager.restart_container(container_id, timeout=timeout)
         
         logger.info(f"Container restarted via API: {container_id} (timeout={timeout}s)")
@@ -1424,6 +1399,7 @@ def update_container_image(container_id: str):
     """
     try:
         with ContainerManager() as manager:
+            manager.require_confirm(container_id, _confirm_arg())
             result = manager.update_container_image(container_id)
 
         return jsonify({
@@ -1499,6 +1475,7 @@ def rollback_container(container_id: str):
     """
     try:
         with ContainerManager() as manager:
+            manager.require_confirm(container_id, _confirm_arg())
             result = manager.rollback_container(container_id)
 
         return jsonify({
@@ -1586,6 +1563,7 @@ def retag_container(container_id: str):
 
     try:
         with ContainerManager() as manager:
+            manager.require_confirm(container_id, _confirm_arg())
             result = manager.retag_container(container_id, tag)
 
         return jsonify({
@@ -1692,6 +1670,7 @@ def recreate_container(container_id: str):
             }), 400
 
         with ContainerManager() as manager:
+            manager.require_confirm(container_id, _confirm_arg())
             result = manager.recreate_container(
                 name_or_id=container_id,
                 ports=ports,
@@ -1775,44 +1754,35 @@ def update_all_containers():
     }
     """
     try:
-        db = SessionLocal()
-        try:
-            # Get all managed containers
-            all_containers = db.query(Container).all()
-
-            # Build a set of images that have updates available (stored by the update check)
-            with ImageManager() as image_manager:
-                images_with_updates = {i['full_name'] for i in image_manager.images_with_updates()}
-        finally:
-            db.close()
+        # Images the last update check flagged (stored results, no registry calls)
+        with ImageManager() as image_manager:
+            images_with_updates = {i['full_name'] for i in image_manager.images_with_updates()}
 
         updated = []
         failed = []
         skipped = []
 
         with ContainerManager() as manager:
+            all_containers = manager.list_containers(all=True)
             for container in all_containers:
-                image_key = container.image_name if container.image_name else ''
-                if image_key not in images_with_updates:
-                    skipped.append({
-                        'name': container.name,
-                        'reason': 'no update available'
-                    })
+                if container['image_name'] not in images_with_updates:
+                    skipped.append({'name': container['name'], 'reason': 'no update available'})
+                    continue
+                if container['environment'] == PROTECTED_ENVIRONMENT:
+                    skipped.append({'name': container['name'],
+                                    'reason': 'protected (prod): update it on its own'})
                     continue
 
                 try:
-                    result = manager.update_container_image(container.name)
+                    result = manager.update_container_image(container['name'])
                     updated.append({
-                        'name': container.name,
+                        'name': container['name'],
                         'old_image': result.get('old_image'),
                         'new_image': result.get('new_image')
                     })
                 except Exception as e:
-                    logger.error(f"Failed to update {container.name}: {e}")
-                    failed.append({
-                        'name': container.name,
-                        'error': str(e)
-                    })
+                    logger.error(f"Failed to update {container['name']}: {e}")
+                    failed.append({'name': container['name'], 'error': str(e)})
 
         return jsonify({
             "success": True,
@@ -1883,51 +1853,6 @@ def get_container_history(container_id: str):
         return jsonify({
             "success": False,
             "error": f"Unexpected error: {str(e)}",
-            "error_type": "ServerError"
-        }), 500
-
-
-@containers_bp.route('/sync', methods=['POST'])
-def sync_containers():
-    """
-    Sync managed containers from Docker back into the database.
-
-    POST /api/containers/sync
-
-    Recovers containers that have com.dockermate.managed=true labels
-    but are missing from the database (e.g. after a database reset or
-    migration).  This is also called automatically at container startup
-    via docker-entrypoint.sh.
-
-    Success Response (200):
-    {
-        "success": true,
-        "data": {
-            "recovered": 2,
-            "skipped": 3,
-            "recovered_containers": ["my-nginx", "my-redis"]
-        },
-        "message": "Recovered 2 managed containers"
-    }
-
-    CLI Equivalent:
-        docker ps --filter "label=com.dockermate.managed=true"
-    """
-    try:
-        with ContainerManager() as manager:
-            result = manager.sync_managed_containers_to_database()
-
-        return jsonify({
-            "success": True,
-            "data": result,
-            "message": f"Recovered {result['recovered']} managed container(s)"
-        }), 200
-
-    except Exception as e:
-        logger.exception(f"Unexpected error syncing containers: {e}")
-        return jsonify({
-            "success": False,
-            "error": "An unexpected error occurred during sync",
             "error_type": "ServerError"
         }), 500
 

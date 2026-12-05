@@ -302,25 +302,15 @@ class TestCreateContainer:
         assert data['success'] is False
         assert 'protocol' in data['error'].lower()
     
-    @patch('backend.api.containers.SessionLocal')
-    def test_create_container_port_conflict(self, mock_session_class, client):
-        """Test validation error when port is already in use."""
-        # Mock database query to return existing container using port 8080
-        mock_session = MagicMock()
-        mock_session_class.return_value = mock_session
-        
-        existing_container = MagicMock()
-        existing_container.name = 'existing-nginx'
-        existing_container.container_id = 'existing123' + '0' * 52
-        existing_container.ports_json = json.dumps([
-            {'host': '8080', 'container': '80', 'protocol': 'tcp'}
-        ])
-        
-        mock_query = MagicMock()
-        mock_query.filter.return_value = mock_query
-        mock_query.all.return_value = [existing_container]
-        mock_session.query.return_value = mock_query
-        
+    @patch('backend.api.containers.ContainerManager')
+    def test_create_container_port_conflict(self, mock_manager_class, client):
+        """Test validation error when a host port is already claimed by another container."""
+        mock_manager = MagicMock()
+        mock_manager.__enter__.return_value = mock_manager
+        mock_manager.__exit__.return_value = None
+        mock_manager.used_host_ports.return_value = {8080: 'existing-nginx'}
+        mock_manager_class.return_value = mock_manager
+
         response = client.post(
             '/api/containers',
             data=json.dumps({

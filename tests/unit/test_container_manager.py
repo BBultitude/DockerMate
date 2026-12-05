@@ -1,907 +1,278 @@
 """
-Unit Tests - Container Manager Service (Sprint 2 Task 4)
-=========================================================
-
-Comprehensive tests for backend/services/container_manager.py covering:
-- Container creation with validation and health checks
-- Read operations (get, list with filters)
-- Update operations (Phase 1: labels only)
-- Delete operations with force/volume options
-- Lifecycle operations (start, stop, restart)
-- Hardware limit validation
-- Error handling and edge cases
-- Database synchronization
-
-Test Strategy:
-- Mock Docker SDK to avoid requiring Docker daemon
-- Use in-memory SQLite for database tests
-- Test validation logic independently
-- Test error handling paths
-- Verify database state updates
-
-Educational Notes:
-- Tests use pytest fixtures for setup/teardown
-- MagicMock creates fake Docker objects
-- Assertions verify expected behavior
-- Edge cases ensure robustness
+Tests for ContainerManager: containers are read live from Docker. What is "managed"
+comes from the DockerMate label or an adopt note, the environment tag (dev/test/prod)
+is a note with the creation label as fallback, and 'prod' means protected.
+A fake Docker client stands in for the daemon.
 """
 
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
 import pytest
-from unittest.mock import Mock, MagicMock, patch, call
-from datetime import datetime, timedelta
-from docker.errors import NotFound, APIError, ImageNotFound
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from docker.errors import APIError, NotFound
 
-from backend.models.database import Base
-from backend.models.container import Container
-from backend.models.host_config import HostConfig
-from backend.services.container_manager import ContainerManager
-from backend.utils.exceptions import (
-    ContainerNotFoundError,
-    ContainerOperationError,
-    ValidationError
-)
+from backend.models.annotation import Annotation
+from backend.models.database import SessionLocal, init_db
+from backend.models.update_history import UpdateHistory
+from backend.services import container_manager
+from backend.services.container_manager import ContainerManager, normalize_environment
+from backend.utils.exceptions import ContainerNotFoundError, ContainerOperationError, ValidationError
 
 
-# =============================================================================
-# Test Fixtures
-# =============================================================================
+def fake_container(name, managed=True, status='running', env_label=None, ports=None, binds=None, cid=None):
+    labels = {}
+    if managed:
+        labels['com.dockermate.managed'] = 'true'
+    if env_label:
+        labels['com.dockermate.environment'] = env_label
+    c = MagicMock()
+    c.id = cid or f'id-{name}'
+    c.name = name
+    c.status = status
+    c.labels = labels
+    c.attrs = {
+        'Config': {'Image': 'nginx:latest', 'Env': ['A=1'], 'Cmd': None, 'Labels': labels},
+        'State': {'Running': status == 'running', 'StartedAt': '2026-01-01T00:00:00Z', 'FinishedAt': '0001-01-01T00:00:00Z'},
+        'HostConfig': {'RestartPolicy': {'Name': 'unless-stopped'}, 'NanoCpus': 0, 'Memory': 0,
+                       'PortBindings': {f'{c_port}/tcp': [{'HostIp': '', 'HostPort': str(h)}] for c_port, h in (ports or {}).items()}},
+        'NetworkSettings': {'Ports': {f'{c_port}/tcp': [{'HostIp': '0.0.0.0', 'HostPort': str(h)}]
+                                      for c_port, h in (ports or {}).items()}, 'Networks': {}},
+        'Mounts': [{'Source': s, 'Destination': d, 'Mode': 'rw', 'Type': 'bind', 'RW': True} for s, d in (binds or [])],
+        'Created': '2026-01-01T00:00:00Z',
+    }
+    return c
 
-@pytest.fixture(scope='function')
-def db_session():
-    """
-    Create in-memory database session for testing.
-    
-    Provides isolated database for each test.
-    """
-    # Create in-memory SQLite
-    engine = create_engine('sqlite:///:memory:', echo=False)
-    Base.metadata.create_all(engine)
-    
-    # Create session
-    SessionLocal = sessionmaker(bind=engine)
+
+@pytest.fixture
+def db():
+    init_db()
     session = SessionLocal()
-    
-    # Create host config (required by ContainerManager)
-    host_config = HostConfig(
-        id=1,
-        profile_name='MEDIUM_SERVER',
-        cpu_cores=8,
-        ram_gb=32.0,
-        max_containers=50,
-        container_limit_warning_threshold=75,
-        container_limit_critical_threshold=90
-    )
-    session.add(host_config)
-    session.commit()
-    
     yield session
-    
-    # Cleanup
-    session.rollback()
+    session.query(Annotation).delete()
+    session.query(UpdateHistory).delete()
+    session.commit()
     session.close()
-    Base.metadata.drop_all(engine)
 
 
 @pytest.fixture
-def mock_docker_client():
-    """
-    Mock Docker client for testing without Docker daemon.
-    """
+def docker(db):
     client = MagicMock()
-    
-    # Setup default behaviors
-    client.ping.return_value = True
-    client.info.return_value = {
-        'ServerVersion': '24.0.0',
-        'Name': 'test-docker',
-        'OperatingSystem': 'Linux'
-    }
-    
-    return client
+    client.containers.list.return_value = []
+    client.containers.get.side_effect = NotFound('no such container')
+    client.images.get.return_value = MagicMock()
+    hardware = SimpleNamespace(max_containers=3, profile_name='TEST_BOX', cpu_cores=4, ram_gb=8.0)
+    with patch.object(container_manager, 'get_docker_client', return_value=client), \
+            patch.object(container_manager, 'get_hardware', return_value=hardware):
+        yield client
 
 
-@pytest.fixture
-def mock_docker_container():
-    """
-    Mock Docker container object with typical attributes.
-    """
-    container = MagicMock()
-    container.id = 'abc123def456' * 5 + 'abcd'  # 64 chars
-    container.short_id = 'abc123def456'[:12]
-    container.name = '/test-container'
-    container.status = 'running'
-    container.labels = {}
-    
-    # Mock attrs (what Docker SDK returns from inspect)
-    container.attrs = {
-        'Id': container.id,
-        'Name': '/test-container',
-        'Created': '2024-01-20T10:00:00.000000000Z',
-        'State': {
-            'Status': 'running',
-            'Running': True,
-            'Paused': False,
-            'Restarting': False,
-            'OOMKilled': False,
-            'Dead': False,
-            'Pid': 1234,
-            'ExitCode': 0,
-            'Error': '',
-            'StartedAt': '2024-01-20T10:00:05.000000000Z',
-            'FinishedAt': '0001-01-01T00:00:00Z'
-        },
-        'Config': {
-            'Image': 'nginx:latest',
-            'Env': [],
-            'Cmd': None,
-            'Labels': {}
-        },
-        'HostConfig': {
-            'RestartPolicy': {'Name': 'no', 'MaximumRetryCount': 0}
-        }
-    }
-    
-    return container
+def serve(docker, *containers):
+    """Make these the containers the fake daemon knows about."""
+    docker.containers.list.return_value = list(containers)
+    by_ref = {}
+    for c in containers:
+        by_ref[c.name] = by_ref[c.id] = c
+    docker.containers.get.side_effect = lambda ref: by_ref[ref] if ref in by_ref else (_ for _ in ()).throw(NotFound('x'))
 
 
-# =============================================================================
-# Test Container Creation
-# =============================================================================
+# ---- environment tag -------------------------------------------------------------------
 
-class TestCreateContainer:
-    """Test container creation with all validation and health checks."""
-
-    @pytest.fixture(autouse=True)
-    def _name_is_free(self, mock_docker_client):
-        """_check_name_unique treats a successful containers.get() as 'name taken'."""
-        mock_docker_client.containers.get.side_effect = NotFound('no such container')
-
-    @patch('backend.services.container_manager.get_docker_client')
-    def test_create_container_basic(
-        self, mock_get_client, db_session, mock_docker_client, mock_docker_container
-    ):
-        """Test basic container creation with minimal parameters."""
-        # Setup mocks
-        mock_get_client.return_value = mock_docker_client
-        mock_docker_client.images.get.return_value = MagicMock()  # Image exists
-        mock_docker_client.containers.create.return_value = mock_docker_container
-        
-        # Create manager
-        manager = ContainerManager(db=db_session)
-        
-        # Create container
-        result = manager.create_container(
-            name='test-nginx',
-            image='nginx:latest',
-            auto_start=False  # Skip auto-start for this test
-        )
-        
-        # Verify Docker SDK calls
-        mock_docker_client.images.get.assert_called_once_with('nginx:latest')
-        mock_docker_client.containers.create.assert_called_once()
-        
-        # Verify result
-        assert result['name'] == 'test-container'
-        assert result['state'] == 'running'
-        assert result['image_name'] == 'nginx:latest'
-        
-        # Verify database record
-        container = db_session.query(Container).filter(
-            Container.name == 'test-container'
-        ).first()
-        assert container is not None
-        assert container.container_id == mock_docker_container.id
-    
-    @patch('backend.services.container_manager.get_docker_client')
-    def test_create_container_with_auto_start_and_health_check(
-        self, mock_get_client, db_session, mock_docker_client, mock_docker_container
-    ):
-        """Test container creation with auto-start (health is polled later, not blocked on)."""
-        # Setup mocks
-        mock_get_client.return_value = mock_docker_client
-        mock_docker_client.images.get.return_value = MagicMock()
-        mock_docker_client.containers.create.return_value = mock_docker_container
-        
-        # Create manager
-        manager = ContainerManager(db=db_session)
-        
-        # Create container with auto-start
-        result = manager.create_container(
-            name='test-nginx',
-            image='nginx:latest',
-            auto_start=True
-        )
-        
-        # Verify start was called
-        mock_docker_container.start.assert_called_once()
-        
-        # Health is polled by the frontend via get_container_health(), not awaited here
-        assert result['health_check_pending'] is True
-    
-    @patch('backend.services.container_manager.get_docker_client')
-    def test_create_container_with_image_pull(
-        self, mock_get_client, db_session, mock_docker_client, mock_docker_container
-    ):
-        """Test container creation with automatic image pull."""
-        # Setup mocks - image not found initially
-        mock_get_client.return_value = mock_docker_client
-        mock_docker_client.images.get.side_effect = ImageNotFound('Image not found')
-        mock_docker_client.images.pull.return_value = MagicMock()
-        mock_docker_client.containers.create.return_value = mock_docker_container
-        
-        # Create manager
-        manager = ContainerManager(db=db_session)
-        
-        # Create container with pull_if_missing=True
-        _ = manager.create_container(
-            name='test-nginx',
-            image='nginx:latest',
-            auto_start=False,
-            pull_if_missing=True
-        )
-        
-        # Verify image pull was attempted
-        mock_docker_client.images.get.assert_called_once_with('nginx:latest')
-        mock_docker_client.images.pull.assert_called_once_with('nginx:latest')
-    
-    @patch('backend.services.container_manager.get_docker_client')
-    def test_create_container_with_full_config(
-        self, mock_get_client, db_session, mock_docker_client, mock_docker_container
-    ):
-        """Test container creation with all configuration options."""
-        # Setup mocks
-        mock_get_client.return_value = mock_docker_client
-        mock_docker_client.images.get.return_value = MagicMock()
-        mock_docker_client.containers.create.return_value = mock_docker_container
-        
-        # Create manager
-        manager = ContainerManager(db=db_session)
-        
-        # Create container with full config
-        _ = manager.create_container(
-            name='test-nginx',
-            image='nginx:latest',
-            environment='prod',
-            ports={'80/tcp': 8080, '443/tcp': 8443},
-            volumes={'/data': {'bind': '/usr/share/nginx/html', 'mode': 'ro'}},
-            env_vars={'NGINX_HOST': 'example.com', 'NGINX_PORT': '80'},
-            labels={'version': '1.0', 'environment': 'production'},
-            restart_policy='unless-stopped',
-            cpu_limit=2.0,
-            memory_limit=1073741824,  # 1GB in bytes
-            auto_start=False
-        )
-        
-        # Verify create was called with correct config
-        create_call = mock_docker_client.containers.create.call_args
-        config = create_call[1]
-        
-        assert config['name'] == 'test-nginx'
-        assert config['image'] == 'nginx:latest'
-        assert config['ports'] == {'80/tcp': 8080, '443/tcp': 8443}
-        assert config['volumes'] == {'/data': {'bind': '/usr/share/nginx/html', 'mode': 'ro'}}
-        assert config['environment'] == {'NGINX_HOST': 'example.com', 'NGINX_PORT': '80'}
-        # User labels are kept; DockerMate adds its own com.dockermate.* labels
-        assert config['labels']['version'] == '1.0'
-        assert config['labels']['environment'] == 'production'
-        assert config['labels']['com.dockermate.managed'] == 'true'
-        
-        # Restart policy and limits are passed as docker-py create() kwargs
-        assert config['restart_policy'] == {'Name': 'unless-stopped'}
-        assert config['nano_cpus'] == 2000000000  # 2.0 cores
-        assert config['mem_limit'] == 1073741824  # 1GB
-    
-    def test_create_container_validation_empty_name(self, db_session):
-        """Test validation rejects empty container name."""
-        manager = ContainerManager(db=db_session)
-        
-        with pytest.raises(ValidationError) as exc:
-            manager.create_container(name='', image='nginx:latest')
-        
-        assert 'cannot be empty' in str(exc.value).lower()
-    
-    def test_create_container_validation_duplicate_name(self, db_session):
-        """Test validation rejects duplicate container name."""
-        # Create existing container in database
-        existing = Container(
-            container_id='existing123' * 5 + 'abcd',
-            name='test-nginx',
-            state='running',
-            image_name='nginx:latest'
-        )
-        db_session.add(existing)
-        db_session.commit()
-        
-        # Try to create duplicate
-        manager = ContainerManager(db=db_session)
-        
-        with pytest.raises(ValidationError) as exc:
-            manager.create_container(name='test-nginx', image='nginx:latest')
-        
-        assert 'already exists' in str(exc.value).lower()
-    
-    def test_create_container_validation_invalid_restart_policy(self, db_session):
-        """Test validation rejects invalid restart policy."""
-        manager = ContainerManager(db=db_session)
-        
-        with pytest.raises(ValidationError) as exc:
-            manager.create_container(
-                name='test-nginx',
-                image='nginx:latest',
-                restart_policy='invalid-policy'
-            )
-        
-        assert 'invalid restart policy' in str(exc.value).lower()
-    
-    def test_create_container_hardware_limit_exceeded(self, db_session):
-        """Test hardware limit validation blocks a CPU limit above the host's cores."""
-        # NOTE: ContainerManager no longer enforces max_containers; only CPU/memory limits.
-        manager = ContainerManager(db=db_session)  # host config: 8 cores
-        
-        with pytest.raises(ValidationError) as exc:
-            manager.create_container(name='container-3', image='nginx:latest', cpu_limit=64)
-        
-        assert 'exceeds system total' in str(exc.value).lower()
-    
-    @patch('backend.services.container_manager.get_docker_client')
-    def test_create_container_docker_error(
-        self, mock_get_client, db_session, mock_docker_client
-    ):
-        """Test error handling when Docker operation fails."""
-        # Setup mocks to fail
-        mock_get_client.return_value = mock_docker_client
-        mock_docker_client.images.get.return_value = MagicMock()
-        mock_docker_client.containers.create.side_effect = APIError(
-            'Container creation failed'
-        )
-        
-        # Create manager
-        manager = ContainerManager(db=db_session)
-        
-        # Try to create container
-        with pytest.raises(ContainerOperationError) as exc:
-            manager.create_container(name='test-nginx', image='nginx:latest')
-        
-        assert 'failed to create' in str(exc.value).lower()
+@pytest.mark.parametrize('raw, expected', [
+    ('dev', 'dev'), ('DEV', 'dev'), ('Prod', 'prod'), ('PROD', 'prod'),
+    ('STG', 'test'), ('staging', 'test'), ('uat', 'test'), ('', None), (None, None),
+])
+def test_normalize_environment(raw, expected):
+    assert normalize_environment(raw) == expected
 
 
-# =============================================================================
-# Test Read Operations
-# =============================================================================
+def test_normalize_environment_rejects_unknown_values_unless_lenient():
+    with pytest.raises(ValidationError):
+        normalize_environment('qa')
+    assert normalize_environment('qa', strict=False) is None
 
-class TestReadOperations:
-    """Test container retrieval and listing."""
 
-    @pytest.fixture(autouse=True)
-    def _docker_unavailable(self):
-        """list_containers calls Docker per row; a generic error returns the stale DB row.
-        Without this the tests would talk to the real Docker daemon."""
-        client = MagicMock()
-        client.containers.get.side_effect = RuntimeError('docker unavailable')
-        with patch('backend.services.container_manager.get_docker_client', return_value=client):
-            yield
+# ---- listing and describing --------------------------------------------------------------
 
-    @patch('backend.services.container_manager.get_docker_client')
-    def test_get_container_by_name(
-        self, mock_get_client, db_session, mock_docker_client, mock_docker_container
-    ):
-        """Test getting container by name."""
-        # Create container in database
-        container = Container(
-            container_id=mock_docker_container.id,
-            name='test-nginx',
-            state='running',
-            image_name='nginx:latest'
-        )
-        db_session.add(container)
-        db_session.commit()
-        
-        # Setup mocks
-        mock_get_client.return_value = mock_docker_client
-        mock_docker_client.containers.get.return_value = mock_docker_container
-        
-        # Get container
-        manager = ContainerManager(db=db_session)
-        result = manager.get_container('test-nginx')
-        
-        # Verify
-        assert result['name'] == 'test-container'
-        mock_docker_client.containers.get.assert_called_once_with(mock_docker_container.id)
-    
-    @patch('backend.services.container_manager.get_docker_client')
-    def test_get_container_by_id(
-        self, mock_get_client, db_session, mock_docker_client, mock_docker_container
-    ):
-        """Test getting container by Docker ID."""
-        # Create container in database
-        container = Container(
-            container_id=mock_docker_container.id,
-            name='test-nginx',
-            state='running',
-            image_name='nginx:latest'
-        )
-        db_session.add(container)
-        db_session.commit()
-        
-        # Setup mocks
-        mock_get_client.return_value = mock_docker_client
-        mock_docker_client.containers.get.return_value = mock_docker_container
-        
-        # Get container
-        manager = ContainerManager(db=db_session)
-        result = manager.get_container(mock_docker_container.id)
-        
-        # Verify
-        assert result['name'] == 'test-container'
-    
-    def test_get_container_not_found(self, db_session):
-        """Test error when container doesn't exist."""
-        manager = ContainerManager(db=db_session)
-        
+def test_listing_flags_managed_by_label_or_adopt_note_and_reads_everything_live(docker):
+    ours = fake_container('web', managed=True, ports={80: 8080}, binds=[('/srv/web', '/usr/share/nginx/html')])
+    external = fake_container('plex', managed=False, status='exited')
+    serve(docker, ours, external)
+
+    with ContainerManager() as m:
+        by_name = {c['name']: c for c in m.list_all_docker_containers()}
+
+        assert (by_name['web']['managed'], by_name['plex']['managed']) == (True, False)
+        assert by_name['web']['ports'] == [{'container': '80', 'host': '8080', 'protocol': 'tcp', 'host_ip': '0.0.0.0'}]
+        assert by_name['web']['volumes'][0]['source'] == '/srv/web'
+        assert by_name['plex']['state'] == 'exited' and by_name['plex']['stopped_at'] is None  # never finished: no 0001 date
+        assert [c['name'] for c in m.list_containers()] == ['web']  # managed only
+
+        m.import_container('id-plex')
+        assert {c['name'] for c in m.list_containers()} == {'web', 'plex'}
+
+
+def test_environment_comes_from_the_note_with_the_creation_label_as_fallback(docker):
+    serve(docker, fake_container('legacy', env_label='DEV'), fake_container('tagged', env_label='dev'),
+          fake_container('plex', managed=False))
+
+    with ContainerManager() as m:
+        assert {c['name']: c['environment'] for c in m.list_containers()} == {'legacy': 'dev', 'tagged': 'dev'}
+
+        m.update_container('tagged', environment='PROD')   # a note overrides the label
+        m.update_container('legacy', environment='')       # cleared on purpose: no fallback to the label
+        by_name = {c['name']: c for c in m.list_all_docker_containers()}
+        assert by_name['tagged']['environment'] == 'prod' and by_name['legacy']['environment'] is None
+        assert by_name['plex']['environment'] is None
+
+        assert [c['name'] for c in m.list_containers(environment='PROD')] == ['tagged']  # filter is case-insensitive
+        with pytest.raises(ValidationError):
+            m.update_container('tagged', environment='qa')
+
+
+# ---- protected (prod) ---------------------------------------------------------------------
+
+def test_protected_containers_need_their_name_repeated(docker):
+    serve(docker, fake_container('db', env_label='prod'), fake_container('toy', env_label='dev'))
+
+    with ContainerManager() as m:
+        for wrong in (None, '', 'DB', 'toy'):
+            with pytest.raises(ValidationError, match='protected'):
+                m.require_confirm('db', wrong)
+        m.require_confirm('db', 'db')
+        m.require_confirm('toy', None)  # not prod: nothing to confirm
         with pytest.raises(ContainerNotFoundError):
-            manager.get_container('nonexistent')
-    
-    def test_list_containers_all(self, db_session):
-        """Test listing all containers."""
-        # Create test containers
-        containers = [
-            Container(
-                container_id=f'container{i}' + '123' * 20,
-                name=f'container-{i}',
-                state='running' if i % 2 == 0 else 'exited',
-                environment='dev' if i < 2 else 'prod',
-                image_name='nginx:latest'
-            )
-            for i in range(4)
-        ]
-        for container in containers:
-            db_session.add(container)
-        db_session.commit()
-        
-        # List all containers
-        manager = ContainerManager(db=db_session)
-        results = manager.list_containers(all=True)
-        
-        # Verify
-        assert len(results) == 4
-    
-    def test_list_containers_running_only(self, db_session):
-        """Test listing only running containers."""
-        # Create test containers
-        containers = [
-            Container(
-                container_id=f'container{i}' + '123' * 20,
-                name=f'container-{i}',
-                state='running' if i % 2 == 0 else 'exited',
-                image_name='nginx:latest'
-            )
-            for i in range(4)
-        ]
-        for container in containers:
-            db_session.add(container)
-        db_session.commit()
-        
-        # List running only
-        manager = ContainerManager(db=db_session)
-        results = manager.list_containers(all=False)
-        
-        # Verify only running containers returned
-        assert len(results) == 2
-        assert all(c['state'] == 'running' for c in results)
-    
-    def test_list_containers_by_environment(self, db_session):
-        """Test filtering containers by environment tag."""
-        # Create test containers
-        containers = [
-            Container(
-                container_id=f'container{i}' + '123' * 20,
-                name=f'container-{i}',
-                state='running',
-                environment='dev' if i < 2 else 'prod',
-                image_name='nginx:latest'
-            )
-            for i in range(4)
-        ]
-        for container in containers:
-            db_session.add(container)
-        db_session.commit()
-        
-        # List dev containers
-        manager = ContainerManager(db=db_session)
-        results = manager.list_containers(environment='dev')
-        
-        # Verify
-        assert len(results) == 2
-        assert all(c['environment'] == 'dev' for c in results)
-    
-    def test_list_containers_by_state(self, db_session):
-        """Test filtering containers by state."""
-        # Create test containers
-        containers = [
-            Container(
-                container_id=f'container{i}' + '123' * 20,
-                name=f'container-{i}',
-                state='running' if i % 2 == 0 else 'exited',
-                image_name='nginx:latest'
-            )
-            for i in range(4)
-        ]
-        for container in containers:
-            db_session.add(container)
-        db_session.commit()
-        
-        # List exited containers
-        manager = ContainerManager(db=db_session)
-        results = manager.list_containers(state='exited')
-        
-        # Verify
-        assert len(results) == 2
-        assert all(c['state'] == 'exited' for c in results)
+            m.require_confirm('ghost', 'ghost')
 
 
-# =============================================================================
-# Test Update Operation (Phase 1: Labels Only)
-# =============================================================================
+# ---- actions are for managed containers only ------------------------------------------------
 
-class TestUpdateContainer:
-    """Test container update operations (Phase 1: labels only)."""
-    
-    @pytest.mark.skip(reason="Label updates not implemented: update_container raises ValidationError (Phase 2)")
-    @patch('backend.services.container_manager.get_docker_client')
-    def test_update_container_labels(
-        self, mock_get_client, db_session, mock_docker_client, mock_docker_container
-    ):
-        """Test updating container labels."""
-        # Create container in database
-        container = Container(
-            container_id=mock_docker_container.id,
-            name='test-nginx',
-            state='running',
-            image_name='nginx:latest'
-        )
-        db_session.add(container)
-        db_session.commit()
-        
-        # Setup mocks
-        mock_get_client.return_value = mock_docker_client
-        mock_docker_client.containers.get.return_value = mock_docker_container
-        
-        # Update labels
-        manager = ContainerManager(db=db_session)
-        _ = manager.update_container(
-            'test-nginx',
-            labels={'version': '2.0', 'env': 'production'}
-        )
-        
-        # Verify database timestamp updated
-        db_session.refresh(container)
-        assert container.updated_at is not None
-    
-    def test_update_container_not_found(self, db_session):
-        """Test error when updating nonexistent container."""
-        manager = ContainerManager(db=db_session)
-        
-        with pytest.raises(ContainerNotFoundError):
-            manager.update_container('nonexistent', labels={'test': 'value'})
+def test_actions_refuse_containers_dockermate_does_not_manage(docker):
+    external = fake_container('plex', managed=False)
+    serve(docker, external)
+
+    with ContainerManager() as m:
+        for action in (lambda: m.start_container('plex'), lambda: m.stop_container('plex'),
+                       lambda: m.restart_container('plex'), lambda: m.delete_container('plex', force=True)):
+            with pytest.raises(ContainerNotFoundError, match='not managed'):
+                action()
+    external.stop.assert_not_called()
+    external.remove.assert_not_called()
 
 
-# =============================================================================
-# Test Delete Operation
-# =============================================================================
+def test_lifecycle_calls_docker_and_returns_fresh_state(docker):
+    running, stopped = fake_container('web'), fake_container('old', status='exited')
+    serve(docker, running, stopped)
 
-class TestDeleteContainer:
-    """Test container deletion."""
-    
-    @patch('backend.services.container_manager.get_docker_client')
-    def test_delete_stopped_container(
-        self, mock_get_client, db_session, mock_docker_client, mock_docker_container
-    ):
-        """Test deleting a stopped container."""
-        # Setup container as stopped
-        mock_docker_container.status = 'exited'
-        
-        # Create container in database
-        container = Container(
-            container_id=mock_docker_container.id,
-            name='test-nginx',
-            state='exited',
-            image_name='nginx:latest'
-        )
-        db_session.add(container)
-        db_session.commit()
-        
-        # Setup mocks
-        mock_get_client.return_value = mock_docker_client
-        mock_docker_client.containers.get.return_value = mock_docker_container
-        
-        # Delete container
-        manager = ContainerManager(db=db_session)
-        result = manager.delete_container('test-nginx')
-        
-        # Verify Docker remove called
-        mock_docker_container.remove.assert_called_once_with(force=False, v=False)
-        
-        # Verify result
-        assert result['status'] == 'removed'
-        
-        # Verify database updated
-        db_session.refresh(container)
-        assert container.state == 'removed'
-        assert container.stopped_at is not None
-    
-    @patch('backend.services.container_manager.get_docker_client')
-    def test_delete_running_container_without_force(
-        self, mock_get_client, db_session, mock_docker_client, mock_docker_container
-    ):
-        """Test deleting running container without force fails."""
-        # Setup container as running
-        mock_docker_container.status = 'running'
-        
-        # Create container in database
-        container = Container(
-            container_id=mock_docker_container.id,
-            name='test-nginx',
-            state='running',
-            image_name='nginx:latest'
-        )
-        db_session.add(container)
-        db_session.commit()
-        
-        # Setup mocks
-        mock_get_client.return_value = mock_docker_client
-        mock_docker_client.containers.get.return_value = mock_docker_container
-        
-        # Try to delete without force
-        manager = ContainerManager(db=db_session)
-        
-        with pytest.raises(ValidationError) as exc:  # user error -> API answers 400, not 500
-            manager.delete_container('test-nginx', force=False)
+    with ContainerManager() as m:
+        m.stop_container('web', timeout=5)
+        running.stop.assert_called_once_with(timeout=5)
+        running.reload.assert_called()
 
-        assert 'running' in str(exc.value).lower()
-        assert 'force' in str(exc.value).lower()
-    
-    @patch('backend.services.container_manager.get_docker_client')
-    def test_delete_running_container_with_force(
-        self, mock_get_client, db_session, mock_docker_client, mock_docker_container
-    ):
-        """Test force deleting a running container."""
-        # Setup container as running
-        mock_docker_container.status = 'running'
-        
-        # Create container in database
-        container = Container(
-            container_id=mock_docker_container.id,
-            name='test-nginx',
-            state='running',
-            image_name='nginx:latest'
-        )
-        db_session.add(container)
-        db_session.commit()
-        
-        # Setup mocks
-        mock_get_client.return_value = mock_docker_client
-        mock_docker_client.containers.get.return_value = mock_docker_container
-        
-        # Delete with force
-        manager = ContainerManager(db=db_session)
-        result = manager.delete_container('test-nginx', force=True)
-        
-        # Verify Docker remove called with force
-        mock_docker_container.remove.assert_called_once_with(force=True, v=False)
-        assert result['status'] == 'removed'
-    
-    @patch('backend.services.container_manager.get_docker_client')
-    def test_delete_container_with_volumes(
-        self, mock_get_client, db_session, mock_docker_client, mock_docker_container
-    ):
-        """Test deleting container with volume removal."""
-        # Setup container as stopped
-        mock_docker_container.status = 'exited'
-        
-        # Create container in database
-        container = Container(
-            container_id=mock_docker_container.id,
-            name='test-nginx',
-            state='exited',
-            image_name='nginx:latest'
-        )
-        db_session.add(container)
-        db_session.commit()
-        
-        # Setup mocks
-        mock_get_client.return_value = mock_docker_client
-        mock_docker_client.containers.get.return_value = mock_docker_container
-        
-        # Delete with volume removal
-        manager = ContainerManager(db=db_session)
-        manager.delete_container('test-nginx', remove_volumes=True)
-        
-        # Verify volumes removed
-        mock_docker_container.remove.assert_called_once_with(force=False, v=True)
+        m.start_container('old')
+        stopped.start.assert_called_once()
+        m.start_container('web')       # already running: left alone
+        running.start.assert_not_called()
+
+        m.restart_container('web', timeout=3)
+        running.restart.assert_called_once_with(timeout=3)
+
+        running.stop.side_effect = APIError('boom')
+        with pytest.raises(ContainerOperationError):
+            m.stop_container('web')
 
 
-# =============================================================================
-# Test Lifecycle Operations
-# =============================================================================
+def test_delete_refuses_running_without_force_and_forgets_the_notes(docker, db):
+    web = fake_container('web')
+    serve(docker, web)
 
-class TestLifecycleOperations:
-    """Test container start, stop, and restart operations."""
-    
-    @patch('backend.services.container_manager.get_docker_client')
-    def test_start_container(
-        self, mock_get_client, db_session, mock_docker_client, mock_docker_container
-    ):
-        """Test starting a stopped container."""
-        # Setup container as stopped
-        mock_docker_container.status = 'exited'
-        
-        # Create container in database
-        container = Container(
-            container_id=mock_docker_container.id,
-            name='test-nginx',
-            state='exited',
-            image_name='nginx:latest'
-        )
-        db_session.add(container)
-        db_session.commit()
-        
-        # Setup mocks
-        mock_get_client.return_value = mock_docker_client
-        mock_docker_client.containers.get.return_value = mock_docker_container
-        
-        # Mock the start operation to update status
-        def mock_start():
-            mock_docker_container.status = 'running'
-            mock_docker_container.attrs['State']['Status'] = 'running'
-            mock_docker_container.attrs['State']['Running'] = True
-        
-        mock_docker_container.start.side_effect = mock_start
-        
-        # Start container
-        manager = ContainerManager(db=db_session)
-        _ = manager.start_container('test-nginx')
-        
-        # Verify Docker start called
-        mock_docker_container.start.assert_called_once()
-        
-        # Verify database updated
-        db_session.refresh(container)
-        assert container.state == 'running'
-        assert container.started_at is not None
-    
-    @patch('backend.services.container_manager.get_docker_client')
-    def test_start_already_running_container(
-        self, mock_get_client, db_session, mock_docker_client, mock_docker_container
-    ):
-        """Test starting an already running container (no-op)."""
-        # Setup container as running
-        mock_docker_container.status = 'running'
-        
-        # Create container in database
-        container = Container(
-            container_id=mock_docker_container.id,
-            name='test-nginx',
-            state='running',
-            image_name='nginx:latest'
-        )
-        db_session.add(container)
-        db_session.commit()
-        
-        # Setup mocks
-        mock_get_client.return_value = mock_docker_client
-        mock_docker_client.containers.get.return_value = mock_docker_container
-        
-        # Try to start
-        manager = ContainerManager(db=db_session)
-        _ = manager.start_container('test-nginx')
-        
-        # Verify start not called (already running)
-        mock_docker_container.start.assert_not_called()
-    
-    @patch('backend.services.container_manager.get_docker_client')
-    def test_stop_container(
-        self, mock_get_client, db_session, mock_docker_client, mock_docker_container
-    ):
-        """Test stopping a running container."""
-        # Setup container as running
-        mock_docker_container.status = 'running'
-        
-        # Create container in database
-        container = Container(
-            container_id=mock_docker_container.id,
-            name='test-nginx',
-            state='running',
-            image_name='nginx:latest'
-        )
-        db_session.add(container)
-        db_session.commit()
-        
-        # Setup mocks
-        mock_get_client.return_value = mock_docker_client
-        mock_docker_client.containers.get.return_value = mock_docker_container
-        
-        # Mock the stop operation to update status
-        def mock_stop(timeout):
-            mock_docker_container.status = 'exited'
-            mock_docker_container.attrs['State']['Status'] = 'exited'
-            mock_docker_container.attrs['State']['Running'] = False
-        
-        mock_docker_container.stop.side_effect = mock_stop
-        
-        # Stop container
-        manager = ContainerManager(db=db_session)
-        _ = manager.stop_container('test-nginx', timeout=5)
-        
-        # Verify Docker stop called with timeout
-        mock_docker_container.stop.assert_called_once_with(timeout=5)
-        
-        # Verify database updated
-        db_session.refresh(container)
-        assert container.state == 'exited'
-        assert container.stopped_at is not None
-    
-    @patch('backend.services.container_manager.get_docker_client')
-    def test_restart_container(
-        self, mock_get_client, db_session, mock_docker_client, mock_docker_container
-    ):
-        """Test restarting a container."""
-        # Create container in database
-        container = Container(
-            container_id=mock_docker_container.id,
-            name='test-nginx',
-            state='running',
-            image_name='nginx:latest'
-        )
-        db_session.add(container)
-        db_session.commit()
-        
-        # Setup mocks
-        mock_get_client.return_value = mock_docker_client
-        # restart_container looks the container up via containers.list(all=True, filters=...)
-        mock_docker_client.containers.list.return_value = [mock_docker_container]
-        
-        # Restart container
-        manager = ContainerManager(db=db_session)
-        _ = manager.restart_container('test-nginx', timeout=5)
-        
-        # Verify Docker restart called
-        mock_docker_container.restart.assert_called_once_with(timeout=5)
-        
-        # Verify database updated
-        db_session.refresh(container)
-        assert container.state == 'running'
-        assert container.started_at is not None
+    with ContainerManager() as m:
+        m.update_container('web', environment='test')
+        with pytest.raises(ValidationError, match='running'):
+            m.delete_container('web')
+        web.remove.assert_not_called()
+
+        m.delete_container('web', force=True, remove_volumes=True)
+        web.remove.assert_called_once_with(force=True, v=True)
+    assert db.query(Annotation).filter_by(kind='container', name='web').count() == 0
 
 
-# =============================================================================
-# Test Context Manager
-# =============================================================================
+# ---- adopting ---------------------------------------------------------------------------------
 
-class TestContextManager:
-    """Test ContainerManager as context manager."""
-    
-    def test_context_manager_cleanup(self, db_session):
-        """Test that context manager closes session properly."""
-        # Create manager without providing session
-        # (it will create its own and should clean it up)
-        with patch('backend.services.container_manager.SessionLocal') as mock_session_factory:
-            mock_session = MagicMock()
-            mock_session_factory.return_value = mock_session
-            
-            with ContainerManager() as manager:
-                assert manager.db is mock_session
-            
-            # Verify session was closed
-            mock_session.close.assert_called_once()
-    
-    def test_context_manager_no_cleanup_if_provided(self, db_session):
-        """Test that provided session is not closed by context manager."""
-        # Provide our own session
-        with ContainerManager(db=db_session) as manager:
-            assert manager.db is db_session
-        
-        # Session should still be open (not closed by context manager)
-        # This is verified by the fact that db_session fixture cleanup
-        # won't fail trying to close an already-closed session
+def test_import_adopts_an_external_container_but_never_dockermate_itself(docker):
+    serve(docker, fake_container('plex', managed=False), fake_container('dockermate', managed=False),
+          fake_container('web', managed=True))
+
+    with ContainerManager() as m:
+        assert m.import_container('plex')['status'] == 'imported'
+        with pytest.raises(ContainerOperationError, match='already managed'):
+            m.import_container('plex')
+        with pytest.raises(ContainerOperationError, match='DockerMate container itself'):
+            m.import_container('dockermate')
+        with pytest.raises(ContainerOperationError, match='already managed'):
+            m.import_container('web')
+
+
+# ---- creating ------------------------------------------------------------------------------
+
+def created(docker, name='new'):
+    new = fake_container(name)
+    docker.containers.create.return_value = new
+    return new
+
+
+def test_create_normalises_the_environment_labels_it_and_remembers_it(docker, db):
+    created(docker)
+
+    with ContainerManager() as m:
+        result = m.create_container('new', 'nginx:latest', environment='STG', auto_start=False)
+
+    kwargs = docker.containers.create.call_args.kwargs
+    assert kwargs['labels']['com.dockermate.environment'] == 'test'
+    assert kwargs['labels']['com.dockermate.managed'] == 'true'
+    assert result['environment'] == 'test' and result['managed'] is True
+    assert db.query(Annotation).filter_by(kind='container', name='new', key='environment').one().value == 'test'
+
+
+def test_create_rejects_bad_input_before_touching_docker(docker):
+    with ContainerManager() as m:
+        with pytest.raises(ValidationError):
+            m.create_container('', 'nginx:latest')
+        with pytest.raises(ValidationError, match='Invalid environment'):
+            m.create_container('new', 'nginx:latest', environment='qa')
+        with pytest.raises(ValidationError, match='needs a network'):
+            m.create_container('new', 'nginx:latest', ip='10.0.0.5')
+    docker.containers.create.assert_not_called()
+
+
+def test_create_enforces_the_container_limit_counting_managed_containers_only(docker):
+    created(docker)
+    serve(docker, fake_container('a'), fake_container('b'), fake_container('plex', managed=False))  # 2 managed, limit 3
+
+    with ContainerManager() as m:
+        m.create_container('new', 'nginx:latest', auto_start=False)  # third managed one is fine
+
+        serve(docker, fake_container('a'), fake_container('b'), fake_container('c'))  # now at the limit
+        with pytest.raises(ValidationError, match='Container limit reached'):
+            m.create_container('another', 'nginx:latest', auto_start=False)
+
+
+def test_create_reports_a_docker_failure(docker):
+    docker.containers.create.side_effect = APIError('no space left')
+
+    with ContainerManager() as m:
+        with pytest.raises(ContainerOperationError, match='Failed to create'):
+            m.create_container('new', 'nginx:latest', auto_start=False)
+
+
+# ---- ports -----------------------------------------------------------------------------------
+
+def test_used_host_ports_come_from_live_containers_that_are_running_or_about_to_run(docker):
+    serve(docker,
+          fake_container('web', ports={80: 8080}),
+          fake_container('created', status='created', ports={80: 8081}),
+          fake_container('stopped', status='exited', ports={80: 8082}),
+          fake_container('other', ports={80: 8083}))
+
+    with ContainerManager() as m:
+        assert m.used_host_ports() == {8080: 'web', 8081: 'created', 8083: 'other'}
+        assert 8080 not in m.used_host_ports(exclude_container='web')  # updating web must not conflict with itself
