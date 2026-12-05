@@ -1,11 +1,12 @@
-version: '3.8'
-
 services:
   dockermate:
     build:
       context: .
       dockerfile: Dockerfile.dev
     container_name: dockermate-dev
+    # The image runs as user 1000, which is not in the docker group: give it the socket's group
+    group_add:
+      - ${DOCKER_GID:-999}
     ports:
       - "5000:5000"
     volumes:
@@ -26,9 +27,6 @@ services:
       # Stacks (compose files) and volume backups live on the host
       - ./stacks:/app/stacks
       - ./exports:/app/exports
-      
-      # Persist SSL certificates
-      - ./certs:/app/certs
     environment:
       - FLASK_ENV=development
       - FLASK_DEBUG=1

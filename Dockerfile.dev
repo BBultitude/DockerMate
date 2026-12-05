@@ -10,20 +10,11 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -m -u 1000 dockermate
 
-# docker compose (standalone binary) runs the stacks. Pinned to one release and verified
-# against its published SHA-256, per architecture.
+# docker compose (standalone binary) runs the stacks; see docker/install-compose.sh
 ARG TARGETARCH
 ARG COMPOSE_VERSION=5.8.1
-RUN case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
-      amd64)       ARCH=x86_64;  SHA256=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359 ;; \
-      arm64)       ARCH=aarch64; SHA256=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce ;; \
-      arm|armhf)   ARCH=armv7;   SHA256=33e4ffe998e3aee4bedeac7d1a4546c8937ecf9d87aa377860efd1591c19245f ;; \
-      *) echo "docker compose: unsupported architecture" >&2; exit 1 ;; \
-    esac \
- && curl -fsSL -o /usr/local/bin/docker-compose \
-      "https://github.com/docker/compose/releases/download/v${COMPOSE_VERSION}/docker-compose-linux-${ARCH}" \
- && echo "${SHA256}  /usr/local/bin/docker-compose" | sha256sum -c - \
- && chmod +x /usr/local/bin/docker-compose
+COPY --chmod=755 docker/install-compose.sh /tmp/install-compose.sh
+RUN /tmp/install-compose.sh && rm /tmp/install-compose.sh
 
 # Copy requirements
 COPY requirements.txt .
@@ -37,8 +28,8 @@ COPY --chown=dockermate:dockermate --chmod=755 . .
 # Copy entrypoint, set permissions, and create data directories in one layer
 COPY --chown=dockermate:dockermate --chmod=755 docker-entrypoint.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh && \
-    mkdir -p /app/data /app/certs && \
-    chown -R dockermate:dockermate /app/data /app/certs
+    mkdir -p /app/data && \
+    chown -R dockermate:dockermate /app/data
 
 # Switch to non-root user
 USER dockermate

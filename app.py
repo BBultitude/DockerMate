@@ -22,6 +22,7 @@ from flask import Flask, redirect, request, jsonify, render_template
 from backend import __version__
 from backend.models.database import init_db, SessionLocal
 from backend.ssl.cert_manager import CertificateManager
+from backend.utils.docker_client import check_docker_connection
 from config import Config
 import ssl
 import os
@@ -294,11 +295,14 @@ def health_check():
     Verification:
     curl -k https://localhost:5000/api/health
     """
+    # DockerMate is useless without the Docker socket, so report that too (503 marks the container unhealthy)
+    docker_ok = check_docker_connection()
     return jsonify({
-        "status": "healthy",
+        "status": "healthy" if docker_ok else "unhealthy",
+        "docker": "connected" if docker_ok else "unreachable",
         "version": __version__,
         "service": "DockerMate"
-    })
+    }), 200 if docker_ok else 503
 
 
 # ========================================

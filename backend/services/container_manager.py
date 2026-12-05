@@ -54,14 +54,17 @@ Educational Notes:
 - Error handling with custom exceptions for clear API responses
 """
 
+import copy
 import logging
 import json
+import re
 from typing import List, Dict, Optional, Any
 from datetime import datetime
 from types import SimpleNamespace
 
 from sqlalchemy.orm import Session
 from docker.errors import NotFound, APIError, ImageNotFound
+from docker.utils import convert_port_bindings, convert_volume_binds
 
 from backend.utils.docker_client import get_docker_client, docker_operation
 from backend.utils.exceptions import (
@@ -72,6 +75,7 @@ from backend.utils.exceptions import (
 )
 from backend.models.database import SessionLocal, utcnow
 from backend.utils.hardware_detector import get_hardware
+from backend.utils.image_ref import split_image_ref
 from backend.services import annotations
 
 # Configure logging
@@ -204,26 +208,58 @@ class ContainerManager:
                     if (info.get('IPAMConfig') or {}).get('IPv4Address')},
         }
 
-    def _build_recreate_kwargs(self, name: str, image: str, cfg: dict) -> dict:
-        """Build container.create() kwargs from a recreate-config dict."""
-        kwargs: dict = {
-            'name': name,
-            'image': image,
-            'detach': True,
-            'environment': cfg['env_vars'],
-            'labels': cfg['labels'],
-        }
-        if cfg.get('port_bindings'):
-            kwargs['ports'] = cfg['port_bindings']
-        if cfg.get('binds'):
-            kwargs['volumes'] = cfg['binds']
-        if cfg.get('restart_name') and cfg['restart_name'] != 'no':
-            kwargs['restart_policy'] = {'Name': cfg['restart_name']}
-        if cfg.get('nano_cpus'):
-            kwargs['nano_cpus'] = cfg['nano_cpus']
-        if cfg.get('memory'):
-            kwargs['mem_limit'] = cfg['memory']
-        return kwargs
+    def _build_recreate_body(self, client, old_docker, image: str, cfg: dict, first_net: Optional[str]) -> dict:
+        """
+        The body for Docker's create call: the old container's own Config and HostConfig
+        (command, entrypoint, user, capabilities, devices, tmpfs, log config, ...) with the
+        fields in ``cfg`` and the new ``image`` put on top. Copying the whole thing means
+        a recreate cannot silently drop a setting DockerMate does not know about.
+        """
+        attrs = old_docker.attrs
+        config = copy.deepcopy(attrs.get('Config') or {})
+        host = copy.deepcopy(attrs.get('HostConfig') or {})
+
+        # Values the old image supplied (PATH, default command...) must not be pinned onto the
+        # new image, so anything identical to the old image's own config is left out.
+        try:
+            image_config = client.images.get(attrs.get('Image')).attrs.get('Config') or {}
+        except Exception:
+            image_config = {}
+        for key in ('Cmd', 'Entrypoint', 'WorkingDir', 'User', 'StopSignal', 'Healthcheck'):
+            if config.get(key) == image_config.get(key):
+                config.pop(key, None)
+        baked_env = set(image_config.get('Env') or [])
+
+        config['Image'] = image
+        config['Env'] = [e for e in cfg['env_vars'] if e not in baked_env]
+        config['Labels'] = cfg['labels']
+        config.pop('Volumes', None)  # the Binds below say which paths are mounted
+        if config.get('Hostname') == old_docker.id[:12]:
+            config.pop('Hostname')  # Docker's default (the old container id) is not a setting
+
+        host['PortBindings'] = convert_port_bindings(cfg.get('port_bindings') or {})
+        config['ExposedPorts'] = {**(config.get('ExposedPorts') or {}), **{p: {} for p in host['PortBindings']}}
+
+        binds = list(convert_volume_binds(cfg.get('binds') or []))
+        taken = {b.split(':')[1] for b in binds if ':' in b} | {m.get('Target') for m in host.get('Mounts') or []}
+        for mount in attrs.get('Mounts') or []:  # anonymous volumes (64-hex names) keep their data
+            if (mount.get('Type') == 'volume' and re.fullmatch(r'[0-9a-f]{64}', mount.get('Name') or '')
+                    and mount.get('Destination') not in taken):
+                binds.append(f"{mount['Name']}:{mount['Destination']}")
+        host['Binds'] = binds or None
+
+        policy = dict(host.get('RestartPolicy') or {})
+        if policy.get('Name', '') != (cfg.get('restart_name') or ''):
+            policy = {'Name': cfg.get('restart_name') or 'no', 'MaximumRetryCount': 0}
+        host['RestartPolicy'] = policy
+        host['NanoCpus'] = cfg.get('nano_cpus', 0)
+        if cfg.get('memory', 0) != host.get('Memory', 0):
+            host['MemorySwap'] = 0  # an old swap limit below the new memory limit would be refused
+        host['Memory'] = cfg.get('memory', 0)
+        if first_net:
+            host['NetworkMode'] = first_net
+
+        return {**config, 'HostConfig': host}
 
     def _apply_recreate_overrides(self, cfg: dict, ports, volumes, environment,
                                    networks, restart_policy, cpu_limit, memory_limit, labels) -> list:
@@ -953,10 +989,8 @@ class ContainerManager:
         new_docker = None
         try:
             first_net, other_nets = self._split_networks(cfg.get('networks', []))
-            create_kwargs = self._build_recreate_kwargs(name, image, cfg)
-            if first_net:
-                create_kwargs['network'] = first_net
-            new_docker = client.containers.create(**create_kwargs)
+            body = self._build_recreate_body(client, old_docker, image, cfg, first_net)
+            new_docker = client.containers.get(client.api.create_container_from_config(body, name)['Id'])
             ips = cfg.get('ips') or {}
             if first_net and ips.get(first_net):
                 net = client.networks.get(first_net)  # fixed IPs are only set when connecting
@@ -1015,8 +1049,12 @@ class ContainerManager:
 
         cfg = self._read_docker_recreate_config(old_docker.attrs)
         old_image_name = old_docker.attrs.get('Config', {}).get('Image', target.image_name)
-        repo, current_tag = old_image_name.rsplit(':', 1) if ':' in old_image_name else (old_image_name, 'latest')
+        repo, current_tag = split_image_ref(old_image_name)
         tag = new_tag or current_tag
+        if tag is None:
+            raise ValidationError(
+                f"'{target.name}' is pinned to an image digest ({old_image_name}), so there is no tag to update. "
+                "Retag it to a tag instead.")
         new_image_name = f"{repo}:{tag}"
         old_image_id = old_docker.attrs.get('Image')
         old_digest = self._image_digest(client, old_image_id) if old_image_id else None
@@ -1198,9 +1236,10 @@ class ContainerManager:
                 f"Rollback image '{target_image}' no longer exists locally. Cannot roll back."
             )
         # Point the original name back at the old image so the container keeps a readable image name.
-        repo, tag = target_image.rsplit(':', 1) if ':' in target_image else (target_image, 'latest')
+        repo, tag = split_image_ref(target_image)
         try:
-            old_image_obj.tag(repo, tag)
+            if tag:  # a digest-pinned name has no tag to restore
+                old_image_obj.tag(repo, tag)
         except APIError as e:
             raise ContainerOperationError(f"Could not restore tag '{target_image}': {e.explanation}")
 

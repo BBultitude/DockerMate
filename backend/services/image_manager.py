@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 from backend.models.database import SessionLocal
 from backend.services import annotations
 from backend.utils.docker_client import docker_operation, get_docker_client
+from backend.utils.image_ref import split_image_ref
 from backend.utils.exceptions import (
     ContainerOperationError,
     ImageNotFoundError,
@@ -138,8 +139,8 @@ class ImageManager:
                 image_id = container.image.id.removeprefix(_SHA256_PREFIX)
                 name = container.attrs.get('Config', {}).get('Image', '')
                 if image_id in image_ids and image_id not in found and ':' in name:
-                    repository, tag = name.rsplit(':', 1)
-                    if repository and not tag.startswith(_SHA256_PREFIX) and len(tag) < 64:
+                    repository, tag = split_image_ref(name)
+                    if repository and tag and not tag.startswith(_SHA256_PREFIX) and len(tag) < 64:
                         found[image_id] = tag
         except Exception as e:
             logger.warning(f"Could not infer previous tags from containers: {e}")

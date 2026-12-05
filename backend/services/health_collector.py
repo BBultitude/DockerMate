@@ -51,7 +51,11 @@ class HealthCollector:
     """Collects system and container health metrics for historical tracking"""
 
     def __init__(self):
-        """Initialize Docker client for container metrics collection"""
+        self.client = None
+        self.connect()
+
+    def connect(self) -> None:
+        """Connect to Docker for container metrics (the worker calls this again each cycle until it works)."""
         try:
             self.client = docker.from_env()
         except Exception as e:

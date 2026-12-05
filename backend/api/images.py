@@ -22,6 +22,7 @@ Educational Notes:
 import logging
 from flask import Blueprint, request, jsonify
 
+from backend.extensions import mutation_limit
 from backend.services.image_manager import ImageManager
 from backend.utils.exceptions import (
     ImageNotFoundError,
@@ -161,6 +162,7 @@ def get_image(name_or_id: str):
 
 
 @images_bp.route('/pull', methods=['POST'])
+@mutation_limit
 def pull_image():
     """
     Pull an image from a Docker registry.
@@ -245,6 +247,7 @@ def pull_image():
 
 
 @images_bp.route('/<path:name_or_id>', methods=['DELETE'])
+@mutation_limit
 def remove_image(name_or_id: str):
     """
     Remove a Docker image.
@@ -305,6 +308,7 @@ def remove_image(name_or_id: str):
 
 
 @images_bp.route('/<path:name_or_id>/tag', methods=['POST'])
+@mutation_limit
 def tag_image(name_or_id: str):
     """
     Tag an image with a new name.
@@ -412,6 +416,7 @@ def list_updates():
 
 
 @images_bp.route('/updates', methods=['POST'])
+@mutation_limit
 def check_updates():
     """
     Check every tagged image against its registry now and store the result.

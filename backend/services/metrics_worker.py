@@ -55,10 +55,6 @@ class MetricsWorker:
             logger.warning("MetricsWorker already running")
             return
 
-        if not self.collector.client:
-            logger.error("Cannot start MetricsWorker: Docker client unavailable")
-            return
-
         self.running = True
         self.thread = threading.Thread(target=self._collect_loop, daemon=True, name="MetricsWorker")
         self.thread.start()
@@ -84,6 +80,8 @@ class MetricsWorker:
                 logger.info("✓ MetricsWorker stopped")
 
     def _run_collection_cycle(self, db) -> None:
+        if not self.collector.client:  # Docker was not ready at start: keep trying every cycle
+            self.collector.connect()
         """Execute one metrics collection cycle (system + container + optional cleanup)."""
         try:
             self.collector.collect_system_metrics(db)

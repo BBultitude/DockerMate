@@ -2541,7 +2541,7 @@ function containersComponent() {
         async importContainer(container) {
             this.actionLoading[container.name] = true;
             try {
-                const response = await fetch(`/api/containers/${container.container_id}/import`, {
+                const response = await fetch(`/api/containers/${container.container_id}/import?confirm=${encodeURIComponent(container.name)}`, {
                     method: 'POST',
                     headers: getCSRFHeaders()
                 });

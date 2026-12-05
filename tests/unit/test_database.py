@@ -2,7 +2,6 @@
 Unit tests for Database Models
 
 Tests User and Session models and database operations.
-Note: Some initialization tests skipped - see sprint1_known_issues.md
 
 Run with: pytest tests/unit/test_database.py -v
 """
@@ -17,24 +16,6 @@ from sqlalchemy.orm import sessionmaker
 from backend.models.database import Base, get_db
 from backend.models.user import User
 from backend.models.session import Session as SessionModel
-
-
-class TestDatabaseInitialization:
-    """Test database initialization"""
-    
-    @pytest.mark.skip(reason="Test uses temp DB but init_db() uses production path. Will be fixed when Container model added in Sprint 2.")
-    def test_init_db_creates_file(self):
-        """Test that init_db creates database file"""
-        # SKIPPED: See sprint1_known_issues.md #Issue-1
-        # This test will naturally resolve when Sprint 2 adds Container model
-        pass
-    
-    @pytest.mark.skip(reason="Test requires proper temp DB configuration. Will be fixed when Container model added in Sprint 2.")
-    def test_init_db_creates_tables(self):
-        """Test that init_db creates all required tables"""
-        # SKIPPED: See sprint1_known_issues.md #Issue-1
-        # This test will naturally resolve when Sprint 2 adds Container model
-        pass
 
 
 class TestUserModel:

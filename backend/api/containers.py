@@ -1002,6 +1002,7 @@ def start_container(container_id: str):
     try:
         # Start container via service
         with ContainerManager() as manager:
+            manager.require_confirm(container_id, _confirm_arg())
             container = manager.start_container(container_id)
         
         logger.info(f"Container started via API: {container_id}")
@@ -1896,6 +1897,7 @@ def import_container(container_id: str):
     """
     try:
         with ContainerManager() as manager:
+            manager.require_confirm(container_id, _confirm_arg())
             result = manager.import_container(container_id)
 
         return jsonify({
@@ -1907,6 +1909,12 @@ def import_container(container_id: str):
             )
         }), 200
 
+    except ValidationError as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+            "error_type": "ValidationError"
+        }), 400
     except ContainerNotFoundError as e:
         return jsonify({
             "success": False,

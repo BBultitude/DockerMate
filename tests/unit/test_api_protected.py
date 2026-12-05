@@ -28,6 +28,7 @@ def client(docker):  # noqa: F811
 @pytest.mark.parametrize('method, path', [
     ('post', '/api/containers/db/stop'),
     ('post', '/api/containers/db/restart'),
+    ('post', '/api/containers/db/start'),
     ('delete', '/api/containers/db?force=true'),
 ])
 def test_prod_container_needs_its_name_repeated(client, docker, method, path):  # noqa: F811
@@ -85,3 +86,12 @@ def test_update_all_skips_protected_containers_and_ones_without_updates(client, 
     assert {s['name']: s['reason'] for s in data['skipped']} == {
         'db': 'protected (prod): update it on its own', 'uptodate': 'no update available'}
     update.assert_called_once_with('toy')
+
+
+def test_importing_a_prod_tagged_container_needs_its_name_repeated(client, docker):  # noqa: F811
+    serve(docker, fake_container('legacy', env_label='prod'))
+
+    refused = client.post('/api/containers/legacy/import')
+
+    assert refused.status_code == 400
+    assert 'protected' in refused.get_json()['error']
