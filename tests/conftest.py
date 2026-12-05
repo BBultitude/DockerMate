@@ -37,9 +37,6 @@ from flask import Flask
 from backend.models.database import Base, SessionLocal, engine as _app_engine
 from backend.models.user import User
 from backend.models.session import Session as SessionModel
-from backend.models.environment import Environment
-from backend.models.host_config import HostConfig
-from backend.models.container import Container
 
 # Import managers for test setup
 from backend.auth.password_manager import PasswordManager
@@ -142,9 +139,6 @@ def db_setup(test_db_engine):
     try:
         # Delete in reverse order to respect foreign keys
         session.query(SessionModel).delete()
-        session.query(Container).delete()
-        session.query(Environment).delete()
-        session.query(HostConfig).delete()
         session.query(User).delete()
         session.commit()
     except Exception as e:

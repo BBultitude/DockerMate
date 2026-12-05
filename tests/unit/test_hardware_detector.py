@@ -13,7 +13,6 @@ from backend.utils.hardware_detector import (
     get_ram_gb,
     classify_hardware_profile,
     detect_hardware_profile,
-    update_host_config,
     get_profile_description,
     RASPBERRY_PI_PROFILE,
     LOW_END_PROFILE,
@@ -230,46 +229,6 @@ class TestDetectHardwareProfile:
         assert profile['is_raspberry_pi'] is True
         assert profile['profile_name'] == 'RASPBERRY_PI'
         assert profile['max_containers'] == 15
-
-
-class TestUpdateHostConfig:
-    """Test updating HostConfig model with detected profile"""
-    
-    @patch('backend.utils.hardware_detector.detect_hardware_profile')
-    def test_update_host_config_all_fields(self, mock_detect):
-        """Test that all fields are updated correctly"""
-        mock_detect.return_value = {
-            'profile_name': 'MEDIUM_SERVER',
-            'cpu_cores': 8,
-            'ram_gb': 32.0,
-            'is_raspberry_pi': False,
-            'max_containers': 50,
-            'container_limit_warning_threshold': 75,
-            'container_limit_critical_threshold': 90,
-            'enable_continuous_monitoring': True,
-            'enable_log_analysis': True,
-            'enable_auto_update': True,
-            'update_check_interval': 21600,
-            'health_check_interval': 300,
-            'network_size_limit': '/24',
-        }
-        
-        # Mock database and config
-        mock_db = MagicMock()
-        mock_config = MagicMock()
-        
-        _ = update_host_config(mock_db, mock_config)
-        
-        # Verify all fields were set
-        assert mock_config.profile_name == 'MEDIUM_SERVER'
-        assert mock_config.cpu_cores == 8
-        assert mock_config.ram_gb == 32
-        assert mock_config.is_raspberry_pi is False
-        assert mock_config.max_containers == 50
-        
-        # Verify database operations
-        mock_db.commit.assert_called_once()
-        mock_db.refresh.assert_called_once_with(mock_config)
 
 
 class TestProfileDescriptions:

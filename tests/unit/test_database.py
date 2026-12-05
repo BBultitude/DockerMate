@@ -17,7 +17,6 @@ from sqlalchemy.orm import sessionmaker
 from backend.models.database import Base, get_db
 from backend.models.user import User
 from backend.models.session import Session as SessionModel
-from backend.models.environment import Environment
 
 
 class TestDatabaseInitialization:
@@ -165,63 +164,6 @@ class TestSessionModel:
         retrieved = db_session.query(SessionModel).first()
         assert retrieved.ip_address == '192.168.1.100'
         assert retrieved.user_agent == 'Mozilla/5.0'
-
-
-class TestEnvironmentModel:
-    """Test Environment model"""
-    
-    @pytest.fixture
-    def db_session(self):
-        """Create in-memory database session for testing"""
-        engine = create_engine('sqlite:///:memory:')
-        Base.metadata.create_all(engine)
-        Session = sessionmaker(bind=engine)
-        session = Session()
-        yield session
-        session.close()
-    
-    def test_create_environment(self, db_session):
-        """Test creating an environment"""
-        env = Environment(
-            code='DEV',
-            name='Development'
-        )
-        db_session.add(env)
-        db_session.commit()
-        
-        # Should be in database
-        retrieved = db_session.query(Environment).first()
-        assert retrieved is not None
-        assert retrieved.code == 'DEV'
-        assert retrieved.name == 'Development'
-    
-    def test_environment_default_settings(self, db_session):
-        """Test environment default settings"""
-        env = Environment(
-            code='DEV',
-            name='Development'
-        )
-        db_session.add(env)
-        db_session.commit()
-        
-        retrieved = db_session.query(Environment).first()
-        assert retrieved.require_confirmation is False
-        assert retrieved.prevent_auto_update is False
-    
-    def test_environment_custom_settings(self, db_session):
-        """Test environment with custom settings"""
-        env = Environment(
-            code='PRD',
-            name='Production',
-            require_confirmation=True,
-            prevent_auto_update=True
-        )
-        db_session.add(env)
-        db_session.commit()
-        
-        retrieved = db_session.query(Environment).first()
-        assert retrieved.require_confirmation is True
-        assert retrieved.prevent_auto_update is True
 
 
 class TestDatabaseHelpers:

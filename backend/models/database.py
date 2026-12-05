@@ -165,10 +165,7 @@ def init_db():
     Tables created:
         - users: User authentication
         - sessions: Session tracking
-        - containers: Container metadata
-        - host_config: Hardware configuration
-        - environments: Environment tags
-        - ssl_certificates: SSL cert management
+        - annotations, ip_reservations, update_history: our own data about Docker things
 
     Safe to call multiple times - won't recreate existing tables.
 
@@ -190,12 +187,7 @@ def init_db():
     try:
         from backend.models.user import User
         from backend.models.session import Session
-        from backend.models.environment import Environment
-        from backend.models.host_config import HostConfig
-        from backend.models.ssl_certificate import SSLCertificate
-        from backend.models.image import Image
         from backend.models.update_history import UpdateHistory
-        from backend.models.network import Network
         from backend.models.ip_reservation import IPReservation
         from backend.models.annotation import Annotation
         logger.info("All models imported successfully")

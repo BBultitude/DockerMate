@@ -41,11 +41,6 @@ Usage:
     # Detect and get profile
     profile = detect_hardware_profile()
     print(f"Detected: {profile['profile_name']}")
-    
-    # Update database
-    from backend.models.host_config import HostConfig
-    config = HostConfig.get_or_create(db)
-    update_host_config(db, config)
 """
 
 import os
@@ -254,40 +249,6 @@ def get_hardware() -> SimpleNamespace:
     database table is needed.
     """
     return SimpleNamespace(**detect_hardware_profile())
-
-
-def update_host_config(db, host_config):
-    """
-    Update HostConfig model with detected hardware profile
-    
-    Args:
-        db: Database session
-        host_config: HostConfig model instance
-        
-    Returns:
-        HostConfig: Updated instance
-    """
-    profile = detect_hardware_profile()
-    
-    # Update all fields
-    host_config.profile_name = profile['profile_name']
-    host_config.cpu_cores = profile['cpu_cores']
-    host_config.ram_gb = profile['ram_gb']
-    host_config.is_raspberry_pi = profile['is_raspberry_pi']
-    host_config.max_containers = profile['max_containers']
-    host_config.container_limit_warning_threshold = profile['container_limit_warning_threshold']
-    host_config.container_limit_critical_threshold = profile['container_limit_critical_threshold']
-    host_config.enable_continuous_monitoring = profile['enable_continuous_monitoring']
-    host_config.enable_log_analysis = profile['enable_log_analysis']
-    host_config.enable_auto_update = profile['enable_auto_update']
-    host_config.update_check_interval = profile['update_check_interval']
-    host_config.health_check_interval = profile['health_check_interval']
-    host_config.network_size_limit = profile['network_size_limit']
-    
-    db.commit()
-    db.refresh(host_config)
-    
-    return host_config
 
 
 def get_profile_description(profile_name: str) -> str:

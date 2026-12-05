@@ -13,12 +13,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 # Import our models and Base
 from backend.models.database import Base, DATABASE_PATH
 from backend.models.user import User
-from backend.models.container import Container
-from backend.models.host_config import HostConfig
-from backend.models.image import Image
 from backend.models.update_history import UpdateHistory
-from backend.models.network import Network
 from backend.models.ip_reservation import IPReservation
+from backend.models.annotation import Annotation
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

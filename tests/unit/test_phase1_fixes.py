@@ -23,6 +23,7 @@ def user_in_app_db():
     """Admin user in the app's (temporary) database; cleaned up afterwards."""
     init_db()
     db = SessionLocal()
+    db.query(SessionModel).delete()  # sessions other tests left in the shared temporary database
     db.add(User(username='admin', password_hash=PasswordManager.hash_password('TestPassword123')))
     db.commit()
     yield db
