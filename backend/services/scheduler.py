@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 # How often (in hours) to check for image updates.  Override with env var.
 IMAGE_CHECK_INTERVAL_HOURS = int(os.getenv('SCHEDULER_IMAGE_CHECK_HOURS', '6'))
+FIRST_CHECK_DELAY_SECONDS = 120  # first check shortly after startup so the images page isn't empty for hours
 
 
 # ---------------------------------------------------------------------------
@@ -58,17 +59,20 @@ def _check_image_updates():
 # ---------------------------------------------------------------------------
 
 class _RepeatingTimer(threading.Thread):
-    """Daemon thread that calls *func* every *interval* seconds."""
+    """Daemon thread that calls *func* once after *initial_delay*, then every *interval* seconds."""
 
-    def __init__(self, interval: float, func, name: str = "scheduler-thread"):
+    def __init__(self, interval: float, func, name: str = "scheduler-thread", initial_delay: float = None):
         super().__init__(daemon=True, name=name)
         self.interval = interval
         self.func = func
+        self.initial_delay = interval if initial_delay is None else initial_delay
         self._stop_event = threading.Event()
 
     def run(self):
-        while not self._stop_event.wait(self.interval):
+        wait = self.initial_delay
+        while not self._stop_event.wait(wait):
             self.func()
+            wait = self.interval
 
     def stop(self):
         self._stop_event.set()
@@ -93,7 +97,8 @@ def start_scheduler():
     _timer = _RepeatingTimer(
         interval=interval_seconds,
         func=_check_image_updates,
-        name="dockermate-image-updater"
+        name="dockermate-image-updater",
+        initial_delay=FIRST_CHECK_DELAY_SECONDS
     )
     _timer.start()
 

@@ -1,448 +1,82 @@
 """
-DockerMate - Image Manager Service (Sprint 3)
-==============================================
+DockerMate - Image Manager Service
+==================================
 
-High-level service layer for Docker image management with:
-- Image listing and metadata tracking
-- Image pulling from registries
-- Image removal
-- Update detection (comparing local vs registry digests)
-- Database synchronization
+Docker images, read live from the Docker daemon. Docker is the source of truth
+for what exists; the database only holds our own notes about images, keyed by
+image ID (annotations table, kind 'image'):
+
+* ``last_tag``         the tag the image had last time we saw it tagged. When a pull
+                       moves the tag to a newer image, the old one becomes <none> and
+                       this is how the UI can say "was nginx:latest".
+* ``update_available`` / ``remote_digest`` / ``last_checked``
+                       written by check_for_updates() (the scheduler runs it every 6h).
 
 Usage:
-    from backend.services.image_manager import ImageManager
-
-    manager = ImageManager()
-
-    # List images
-    images = manager.list_images()
-
-    # Pull image
-    image = manager.pull_image('nginx', 'latest')
-
-    # Get image details
-    image = manager.get_image('nginx:latest')
-
-    # Remove image
-    manager.remove_image('nginx:latest', force=False)
-
-    # Check for updates
-    updates = manager.check_for_updates()
-
-Educational Notes:
-- Service layer pattern separates business logic from API routes
-- Database persistence tracks image metadata
-- Update detection compares digests with registry
-- Docker SDK integration for image operations
+    with ImageManager() as manager:
+        manager.list_images()
+        manager.pull_image('nginx', 'latest')
+        manager.check_for_updates()
 """
 
-import logging
 import json
-from typing import List, Dict, Optional, Any
+import logging
 from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
 
+from docker.errors import APIError, NotFound
 from sqlalchemy.orm import Session
-from docker.errors import NotFound, APIError, ImageNotFound
 
-from backend.utils.docker_client import get_docker_client, docker_operation
+from backend.models.database import SessionLocal
+from backend.services import annotations
+from backend.utils.docker_client import docker_operation, get_docker_client
 from backend.utils.exceptions import (
     ContainerOperationError,
-    DockerConnectionError,
+    ImageNotFoundError,
     ValidationError,
-    ImageNotFoundError
 )
-from backend.models.database import SessionLocal
-from backend.models.image import Image
 
-# Configure logging
 logger = logging.getLogger(__name__)
 
 _SHA256_PREFIX = 'sha256:'
 _NONE_TAG = '<none>'
+_NEVER_TAGGED = '0001-01-01'  # Docker's LastTagTime for an image that was never tagged
 
 
 class ImageManager:
-    """
-    Service class for Docker image management.
-
-    Provides high-level operations for image CRUD, pulling, and update detection.
-    Maintains database state synchronized with Docker daemon.
-
-    Design Principles:
-    - Database-backed: Syncs image state to SQLite
-    - Fail-fast: Validates before Docker operations
-    - Educational: Shows CLI equivalents for learning
-
-    Sprint 3 Implementation:
-    - Full CRUD operations for images
-    - Pull images from registries
-    - Track image metadata
-    - Update detection (future enhancement)
-    """
+    """Docker image management (live from Docker, plus our notes)."""
 
     def __init__(self, db: Optional[Session] = None):
-        """
-        Initialize ImageManager.
-
-        Args:
-            db: Database session (optional, creates new if not provided)
-
-        Educational:
-            - Dependency injection allows testing with mock database
-            - Default session creation for convenience in production
-        """
         self.db = db or SessionLocal()
         self._owns_session = db is None
 
     def __enter__(self):
-        """Context manager entry."""
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        """Context manager exit - cleanup database session if we own it."""
         if self._owns_session and self.db:
             self.db.close()
 
     # =========================================================================
-    # READ OPERATIONS
+    # DESCRIBING IMAGES
     # =========================================================================
 
-    def list_images(self, include_usage: bool = False) -> List[Dict[str, Any]]:
-        """
-        List all Docker images on the system.
-
-        Queries Docker daemon for all images and syncs with database.
-        Returns combined data from both sources.
-
-        Args:
-            include_usage: If True, include container usage stats (slower)
-
-        Returns:
-            list: List of image dictionaries with metadata
-
-        Educational:
-            - Queries Docker daemon for current state
-            - Syncs with database for persistence
-            - Set include_usage=True to see which containers use each image
-            - CLI equivalent: docker images
-        """
-        logger.debug("Listing all Docker images")
-
-        client = get_docker_client()
-        docker_images = client.images.list()
-
-        # Optionally get container usage (can be slow on large systems)
-        all_containers = None
-        if include_usage:
-            all_containers = client.containers.list(all=True)
-
-        result = []
-        for docker_image in docker_images:
-            # Sync to database and get full metadata
-            image_data = self._sync_database_state(docker_image)
-
-            # Add usage info if requested
-            if include_usage and all_containers:
-                image_id = docker_image.id.replace(_SHA256_PREFIX, '')
-                container_count = sum(
-                    1 for c in all_containers
-                    if c.image.id.replace(_SHA256_PREFIX, '') == image_id
-                )
-                image_data['containers_using'] = container_count
-                image_data['in_use'] = container_count > 0
-            else:
-                # Default values when not included
-                image_data['containers_using'] = 0
-                image_data['in_use'] = False
-
-            result.append(image_data)
-
-        return result
-
-    def get_image(self, name_or_id: str) -> Dict[str, Any]:
-        """
-        Get single image by name or ID.
-
-        Args:
-            name_or_id: Image name (repository:tag) or Docker ID
-
-        Returns:
-            dict: Image details with metadata
-
-        Raises:
-            ImageNotFoundError: Image doesn't exist
-
-        Educational:
-            - Accepts both name and ID for flexibility
-            - Returns merged database + Docker state
-            - CLI equivalent: docker inspect <image>
-        """
-        logger.debug(f"Getting image: {name_or_id}")
-
-        client = get_docker_client()
-        try:
-            docker_image = client.images.get(name_or_id)
-            return self._sync_database_state(docker_image)
-        except NotFound:
-            raise ImageNotFoundError(f"Image '{name_or_id}' not found")
-
-    # =========================================================================
-    # CREATE OPERATION (PULL)
-    # =========================================================================
-
-    @docker_operation
-    def pull_image(
-        self,
-        repository: str,
-        tag: str = 'latest',
-        platform: Optional[str] = None
-    ) -> Dict[str, Any]:
-        """
-        Pull an image from a Docker registry.
-
-        Args:
-            repository: Image repository (e.g., 'nginx', 'mysql')
-            tag: Image tag (default: 'latest')
-            platform: Platform (e.g., 'linux/amd64', optional)
-
-        Returns:
-            dict: Pulled image details
-
-        Raises:
-            ContainerOperationError: Pull failed
-            ValidationError: Invalid input
-
-        Educational:
-            - Pulls from Docker Hub by default
-            - Can pull from private registries (auth required)
-            - Syncs to database after successful pull
-            - CLI equivalent: docker pull <repository>:<tag>
-        """
-        logger.info(f"Pulling image: {repository}:{tag}")
-
-        # Validate input
-        if not repository or not repository.strip():
-            raise ValidationError("Repository name cannot be empty")
-
-        if not tag or not tag.strip():
-            raise ValidationError("Tag cannot be empty")
-
-        # Pull image
-        client = get_docker_client()
-        try:
-            image_name = f"{repository}:{tag}"
-            docker_image = client.images.pull(repository, tag=tag, platform=platform)
-            logger.info(f"Successfully pulled image: {image_name}")
-
-            # Sync to database
-            return self._sync_database_state(docker_image)
-
-        except APIError as e:
-            raise ContainerOperationError(
-                f"Failed to pull image {repository}:{tag}: {e.explanation}"
-            )
-
-    # =========================================================================
-    # DELETE OPERATION
-    # =========================================================================
-
-    @docker_operation
-    def remove_image(
-        self,
-        name_or_id: str,
-        force: bool = False,
-        noprune: bool = False
-    ) -> Dict[str, str]:
-        """
-        Remove a Docker image.
-
-        Args:
-            name_or_id: Image name or ID
-            force: Force removal even if containers are using it
-            noprune: Don't delete untagged parents
-
-        Returns:
-            dict: Removal status
-
-        Raises:
-            ImageNotFoundError: Image doesn't exist
-            ContainerOperationError: Removal failed
-
-        Educational:
-            - force=True removes image even if containers use it
-            - noprune=True keeps parent layers
-            - CLI equivalent: docker rmi [-f] <image>
-        """
-        logger.info(f"Removing image: {name_or_id} (force={force})")
-
-        # Get image from database
-        image = self.db.query(Image).filter(
-            (Image.image_id == name_or_id) |
-            ((Image.repository + ':' + Image.tag) == name_or_id)
-        ).first()
-
-        # Remove from Docker
-        client = get_docker_client()
-        try:
-            client.images.remove(name_or_id, force=force, noprune=noprune)
-            logger.info(f"Image removed from Docker: {name_or_id}")
-        except NotFound:
-            logger.warning(f"Image {name_or_id} not found in Docker (already removed)")
-        except APIError as e:
-            raise ContainerOperationError(
-                f"Failed to remove image {name_or_id}: {e.explanation}"
-            )
-
-        # Remove from database if it exists
-        if image:
-            self.db.delete(image)
-            self.db.commit()
-            logger.info(f"Image removed from database: {name_or_id}")
-
-        return {
-            'status': 'removed',
-            'message': f"Image '{name_or_id}' successfully removed"
-        }
-
-    # =========================================================================
-    # TAG OPERATION
-    # =========================================================================
-
-    @docker_operation
-    def tag_image(
-        self,
-        name_or_id: str,
-        repository: str,
-        tag: str = 'latest'
-    ) -> Dict[str, Any]:
-        """
-        Tag an image with a new name.
-
-        Args:
-            name_or_id: Source image name or ID
-            repository: Target repository name
-            tag: Target tag (default: 'latest')
-
-        Returns:
-            dict: Tagged image details
-
-        Raises:
-            ImageNotFoundError: Source image doesn't exist
-            ContainerOperationError: Tagging failed
-
-        Educational:
-            - Creates a new reference to the same image
-            - Doesn't duplicate image data
-            - CLI equivalent: docker tag <source> <target>:<tag>
-        """
-        logger.info(f"Tagging image: {name_or_id} as {repository}:{tag}")
-
-        client = get_docker_client()
-        try:
-            docker_image = client.images.get(name_or_id)
-            success = docker_image.tag(repository, tag=tag)
-
-            if not success:
-                raise ContainerOperationError(f"Failed to tag image {name_or_id}")
-
-            logger.info(f"Successfully tagged image: {repository}:{tag}")
-
-            # Get the newly tagged image and sync
-            tagged_image = client.images.get(f"{repository}:{tag}")
-            return self._sync_database_state(tagged_image)
-
-        except NotFound:
-            raise ImageNotFoundError(f"Image '{name_or_id}' not found")
-        except APIError as e:
-            raise ContainerOperationError(
-                f"Failed to tag image: {e.explanation}"
-            )
-
-    # =========================================================================
-    # UPDATE DETECTION
-    # =========================================================================
-
-    def check_for_updates(self) -> List[Dict[str, Any]]:
-        """
-        Check all local images against Docker Hub for newer digests.
-
-        For each tracked image that has a known local digest and a valid
-        repository name, fetches the current manifest digest from the registry
-        and compares.  Sets update_available = True when they differ.
-
-        Images that are skipped (no digest, <none> repo, private/unreachable
-        registries) are simply left unchanged — the check is best-effort.
-
-        Returns:
-            list: Dicts for images that have update_available == True
-
-        Educational:
-            - Docker tags are mutable pointers; digests are immutable content hashes
-            - "latest" can silently point to a different digest after a push
-            - Comparing digests is the only reliable way to detect updates
-            - CLI equivalent: docker pull --quiet <image> (pulls only if changed)
-        """
-        logger.info("Checking for image updates")
-        client = get_docker_client()
-
-        images_with_updates = []
-        all_images = self.db.query(Image).all()
-
-        for image in all_images:
-            image.last_checked = datetime.now(timezone.utc)
-
-            # Skip images we can't meaningfully check
-            if image.repository in (_NONE_TAG, '') or image.tag in (_NONE_TAG, ''):
-                continue
-
-            try:
-                # Daemon-side lookup: works for any registry (Hub, ghcr.io, quay.io…)
-                remote_digest = client.images.get_registry_data(f"{image.repository}:{image.tag}").id
-            except Exception as e:
-                logger.debug(f"Update check skipped for {image.repository}:{image.tag}: {e}")
-                continue
-
-            if image.digest and image.digest != remote_digest:
-                image.update_available = True
-                logger.info(f"Update available: {image.repository}:{image.tag} "
-                            f"(local={image.digest[:24]}… remote={remote_digest[:24]}…)")
-            elif image.digest == remote_digest:
-                image.update_available = False
-
-            if image.update_available:
-                images_with_updates.append(image.to_dict())
-
-        self.db.commit()
-        logger.info(f"Update check complete. {len(images_with_updates)} image(s) have updates")
-        return images_with_updates
-
-    # =========================================================================
-    # HELPER METHODS
-    # =========================================================================
-
-    def _extract_image_metadata(self, docker_image) -> dict:
-        """Extract repository, tag, digest, size, created_at, labels_json from a Docker image object."""
+    @staticmethod
+    def _extract_image_metadata(docker_image) -> dict:
+        """repository, tag, digest, size, created, pulled and labels of a Docker image object."""
         attrs = docker_image.attrs
         image_id = docker_image.id.removeprefix(_SHA256_PREFIX)
 
-        repo_tags = docker_image.tags
-        if repo_tags:
-            full_name = repo_tags[0]
+        if docker_image.tags:
+            full_name = docker_image.tags[0]
             repository, tag = full_name.rsplit(':', 1) if ':' in full_name else (full_name, 'latest')
         else:
             repository, tag = _NONE_TAG, _NONE_TAG
 
-        repo_digests = attrs.get('RepoDigests', [])
+        repo_digests = attrs.get('RepoDigests') or []
         digest = repo_digests[0].split('@')[-1] if repo_digests and '@' in repo_digests[0] else None
 
-        created_at = None
-        created_str = attrs.get('Created', '')
-        if created_str:
-            try:
-                created_at = datetime.fromisoformat(created_str.rstrip('Z'))
-            except Exception:
-                pass
-
+        last_tagged = (attrs.get('Metadata') or {}).get('LastTagTime') or ''
         return {
             'image_id': image_id,
             'repository': repository,
@@ -450,88 +84,192 @@ class ImageManager:
             'digest': digest,
             'size_bytes': attrs.get('Size', 0),
             'labels_json': json.dumps(attrs.get('Config', {}).get('Labels') or {}),
-            'created_at': created_at,
+            'created_at': attrs.get('Created') or None,
+            'pulled_at': None if not last_tagged or last_tagged.startswith(_NEVER_TAGGED) else last_tagged,
         }
 
-    @staticmethod
-    def _looks_like_image_id(tag: str) -> bool:
-        """Return True if a tag string looks like a raw SHA256 image ID."""
-        return tag.startswith(_SHA256_PREFIX) or (len(tag) >= 12 and all(c in '0123456789abcdef' for c in tag[:12]))
-
-    def _sync_database_state(self, docker_image) -> Dict[str, Any]:
-        """Sync Docker image state to database, returning image dict."""
+    def _describe(self, docker_image, notes: Dict[str, Dict[str, str]]) -> Dict[str, Any]:
+        """One image in the API/UI shape, with our notes merged in."""
         meta = self._extract_image_metadata(docker_image)
-        image_id = meta['image_id']
+        note = notes.get(meta['image_id'], {})
+        is_dangling = meta['tag'] == _NONE_TAG
+        return {
+            'id': meta['image_id'],
+            **meta,
+            'full_name': f"{meta['repository']}:{meta['tag']}",
+            'previous_tag': note.get('last_tag') if is_dangling else None,
+            'last_checked': note.get('last_checked'),
+            'update_available': note.get('update_available') == 'true',
+        }
 
-        existing = self.db.query(Image).filter(Image.image_id == image_id).first()
-        if existing:
-            if (meta['repository'] == _NONE_TAG or meta['tag'] == _NONE_TAG) and existing.tag != _NONE_TAG:
-                existing.previous_tag = existing.tag
-            existing.repository = meta['repository']
-            existing.tag = meta['tag']
-            existing.digest = meta['digest']
-            existing.size_bytes = meta['size_bytes']
-            existing.labels_json = meta['labels_json']
-            if meta['created_at']:
-                existing.created_at = meta['created_at']
-            image_record = existing
-        else:
-            image_record = Image(
-                image_id=image_id,
-                repository=meta['repository'],
-                tag=meta['tag'],
-                digest=meta['digest'],
-                size_bytes=meta['size_bytes'],
-                labels_json=meta['labels_json'],
-                created_at=meta['created_at'],
-                pulled_at=datetime.now(timezone.utc),
-            )
-            self.db.add(image_record)
+    def _remember_tags(self, images: List[Any], notes: Dict[str, Dict[str, str]]) -> None:
+        """
+        Keep the `last_tag` note current, so an image that later becomes <none> still
+        knows what it used to be called, and drop notes for images that are gone.
+        """
+        changes: Dict[str, Dict[str, Optional[str]]] = {}
+        dangling_without_note = []
+        for img in images:
+            meta = self._extract_image_metadata(img)
+            note = notes.get(meta['image_id'], {})
+            if meta['tag'] != _NONE_TAG:
+                if note.get('last_tag') != meta['tag']:
+                    changes[meta['image_id']] = {'last_tag': meta['tag']}
+            elif not note.get('last_tag'):
+                dangling_without_note.append(meta['image_id'])
 
-        self.db.commit()
-        self.db.refresh(image_record)
+        # A dangling image we never saw tagged: a container that still uses it remembers the name
+        if dangling_without_note:
+            for image_id, tag in self._tags_from_containers(set(dangling_without_note)).items():
+                changes[image_id] = {'last_tag': tag}
+                notes.setdefault(image_id, {})['last_tag'] = tag
 
-        if image_record.previous_tag and self._looks_like_image_id(image_record.previous_tag):
-            logger.info(f"Clearing invalid previous_tag for {image_record.image_id[:12]}")
-            image_record.previous_tag = None
-            self.db.commit()
-            self.db.refresh(image_record)
+        for image_id, values in changes.items():
+            notes.setdefault(image_id, {}).update(values)
+        annotations.set_many(self.db, 'image', changes)
+        annotations.forget_missing(self.db, 'image', {self._extract_image_metadata(i)['image_id'] for i in images})
 
-        if image_record.tag == _NONE_TAG and image_record.previous_tag is None:
-            self._infer_previous_tag_from_docker_containers(image_record)
-
-        return image_record.to_dict()
-
-    def _infer_previous_tag_from_docker_containers(self, image_record):
-        """Infer previous_tag for a dangling image by checking which containers use it."""
+    @staticmethod
+    def _tags_from_containers(image_ids: set) -> Dict[str, str]:
+        """image_id -> tag, from the image name written in the config of containers using it."""
+        found: Dict[str, str] = {}
         try:
-            client = get_docker_client()
-            normalized_id = image_record.image_id.replace(_SHA256_PREFIX, '')
-
-            for container in client.containers.list(all=True):
-                if container.image.id.replace(_SHA256_PREFIX, '') != normalized_id:
-                    continue
-                image_name = container.attrs.get('Config', {}).get('Image', '')
-                if not image_name or ':' not in image_name:
-                    continue
-                try:
-                    repository, tag = image_name.rsplit(':', 1)
-                except ValueError:
-                    continue
-                if self._looks_like_image_id(tag) or repository in (_NONE_TAG, ''):
-                    continue
-                image_record.previous_tag = tag
-                self.db.commit()
-                logger.info(
-                    f"Inferred previous_tag '{tag}' for dangling image "
-                    f"{image_record.image_id[:12]} from container {container.name}"
-                )
-                return
-
-            logger.debug(
-                f"Dangling image {image_record.image_id[:12]} has no containers - "
-                f"skipping tag inference"
-            )
-
+            for container in get_docker_client().containers.list(all=True):
+                image_id = container.image.id.removeprefix(_SHA256_PREFIX)
+                name = container.attrs.get('Config', {}).get('Image', '')
+                if image_id in image_ids and image_id not in found and ':' in name:
+                    repository, tag = name.rsplit(':', 1)
+                    if repository and not tag.startswith(_SHA256_PREFIX) and len(tag) < 64:
+                        found[image_id] = tag
         except Exception as e:
-            logger.warning(f"Failed to infer previous_tag from Docker containers: {e}")
+            logger.warning(f"Could not infer previous tags from containers: {e}")
+        return found
+
+    # =========================================================================
+    # READ
+    # =========================================================================
+
+    def list_images(self, include_usage: bool = False) -> List[Dict[str, Any]]:
+        """All images on the host. CLI equivalent: docker images"""
+        client = get_docker_client()
+        docker_images = client.images.list()
+        notes = annotations.all_for(self.db, 'image')
+        self._remember_tags(docker_images, notes)
+
+        used_by: Dict[str, int] = {}
+        if include_usage:
+            for c in client.containers.list(all=True):
+                image_id = c.image.id.removeprefix(_SHA256_PREFIX)
+                used_by[image_id] = used_by.get(image_id, 0) + 1
+
+        result = []
+        for docker_image in docker_images:
+            data = self._describe(docker_image, notes)
+            data['containers_using'] = used_by.get(data['image_id'], 0)
+            data['in_use'] = data['containers_using'] > 0
+            result.append(data)
+        return result
+
+    def get_image(self, name_or_id: str) -> Dict[str, Any]:
+        """One image by name (repository:tag) or ID. CLI equivalent: docker inspect <image>"""
+        try:
+            docker_image = get_docker_client().images.get(name_or_id)
+        except NotFound:
+            raise ImageNotFoundError(f"Image '{name_or_id}' not found")
+        return self._describe(docker_image, annotations.all_for(self.db, 'image'))
+
+    # =========================================================================
+    # PULL / REMOVE / TAG
+    # =========================================================================
+
+    @docker_operation
+    def pull_image(self, repository: str, tag: str = 'latest', platform: Optional[str] = None) -> Dict[str, Any]:
+        """Pull an image from a registry. CLI equivalent: docker pull <repository>:<tag>"""
+        if not repository or not repository.strip():
+            raise ValidationError("Repository name cannot be empty")
+        if not tag or not tag.strip():
+            raise ValidationError("Tag cannot be empty")
+
+        logger.info(f"Pulling image: {repository}:{tag}")
+        try:
+            docker_image = get_docker_client().images.pull(repository, tag=tag, platform=platform)
+        except APIError as e:
+            raise ContainerOperationError(f"Failed to pull image {repository}:{tag}: {e.explanation}")
+        return self._describe(docker_image, annotations.all_for(self.db, 'image'))
+
+    @docker_operation
+    def remove_image(self, name_or_id: str, force: bool = False, noprune: bool = False) -> Dict[str, str]:
+        """Remove an image. CLI equivalent: docker rmi [-f] <image>"""
+        logger.info(f"Removing image: {name_or_id} (force={force})")
+        try:
+            get_docker_client().images.remove(name_or_id, force=force, noprune=noprune)
+        except NotFound:
+            logger.warning(f"Image {name_or_id} not found in Docker (already removed)")
+        except APIError as e:
+            raise ContainerOperationError(f"Failed to remove image {name_or_id}: {e.explanation}")
+        # Notes about the removed image are dropped the next time images are listed
+        return {'status': 'removed', 'message': f"Image '{name_or_id}' successfully removed"}
+
+    @docker_operation
+    def tag_image(self, name_or_id: str, repository: str, tag: str = 'latest') -> Dict[str, Any]:
+        """Give an image another name. CLI equivalent: docker tag <source> <repository>:<tag>"""
+        logger.info(f"Tagging image: {name_or_id} as {repository}:{tag}")
+        client = get_docker_client()
+        try:
+            if not client.images.get(name_or_id).tag(repository, tag=tag):
+                raise ContainerOperationError(f"Failed to tag image {name_or_id}")
+            tagged = client.images.get(f"{repository}:{tag}")
+        except NotFound:
+            raise ImageNotFoundError(f"Image '{name_or_id}' not found")
+        except APIError as e:
+            raise ContainerOperationError(f"Failed to tag image: {e.explanation}")
+        return self._describe(tagged, annotations.all_for(self.db, 'image'))
+
+    # =========================================================================
+    # UPDATE DETECTION
+    # =========================================================================
+
+    def check_for_updates(self) -> List[Dict[str, Any]]:
+        """
+        Compare every tagged local image with its registry and remember the result.
+
+        The daemon looks up the remote digest (works for any registry the daemon can
+        reach). Images it cannot check (private, offline, no local digest) keep their
+        previous status. The result is stored as notes, so the images page, the health
+        page and "update all" read it without calling any registry.
+
+        Returns the images that have an update available.
+        """
+        logger.info("Checking for image updates")
+        client = get_docker_client()
+        docker_images = client.images.list()
+        notes = annotations.all_for(self.db, 'image')
+        now = datetime.now(timezone.utc).isoformat()
+
+        changes: Dict[str, Dict[str, Optional[str]]] = {}
+        for docker_image in docker_images:
+            meta = self._extract_image_metadata(docker_image)
+            if meta['tag'] == _NONE_TAG:
+                continue
+            values: Dict[str, Optional[str]] = {'last_checked': now}
+            try:
+                remote = client.images.get_registry_data(f"{meta['repository']}:{meta['tag']}").id
+            except Exception as e:
+                logger.debug(f"Update check skipped for {meta['repository']}:{meta['tag']}: {e}")
+            else:
+                values['remote_digest'] = remote
+                if meta['digest']:
+                    values['update_available'] = 'true' if meta['digest'] != remote else 'false'
+            changes[meta['image_id']] = values
+            notes.setdefault(meta['image_id'], {}).update({k: v for k, v in values.items() if v is not None})
+
+        annotations.set_many(self.db, 'image', changes)
+
+        updates = [self._describe(i, notes) for i in docker_images]
+        updates = [u for u in updates if u['update_available']]
+        logger.info(f"Update check complete. {len(updates)} image(s) have updates")
+        return updates
+
+    def images_with_updates(self) -> List[Dict[str, Any]]:
+        """Images the last update check flagged (no registry calls)."""
+        return [i for i in self.list_images() if i['update_available']]

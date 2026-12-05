@@ -64,7 +64,7 @@ from backend.utils.exceptions import (
 )
 from backend.models.database import SessionLocal
 from backend.models.container import Container
-from backend.models.image import Image
+from backend.services.image_manager import ImageManager
 from backend.models.update_history import UpdateHistory
 from backend.extensions import mutation_limit
 
@@ -1780,10 +1780,9 @@ def update_all_containers():
             # Get all managed containers
             all_containers = db.query(Container).all()
 
-            # Build a set of images that have updates available
-            images_with_updates = set()
-            for img in db.query(Image).filter(Image.update_available == True).all():
-                images_with_updates.add(f"{img.repository}:{img.tag}")
+            # Build a set of images that have updates available (stored by the update check)
+            with ImageManager() as image_manager:
+                images_with_updates = {i['full_name'] for i in image_manager.images_with_updates()}
         finally:
             db.close()
 

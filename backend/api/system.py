@@ -229,12 +229,9 @@ def _hc_images(client):
             1 for img in (client.images.list() if client else [])
             if not img.tags or img.tags == ['<none>:<none>']
         )
-        from backend.models.image import Image
-        db = SessionLocal()
-        try:
-            updates_available = db.query(Image).filter(Image.update_available == True).count()
-        finally:
-            db.close()
+        from backend.services.image_manager import ImageManager
+        with ImageManager() as image_manager:
+            updates_available = len(image_manager.images_with_updates())
         warns = []
         if dangling_count:
             warns.append({"domain": "images", "message": f"{dangling_count} dangling image(s) present"})

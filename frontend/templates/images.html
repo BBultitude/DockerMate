@@ -11,6 +11,10 @@
             <div>
                 <h2 class="text-3xl font-bold text-white">Docker Images</h2>
                 <p class="text-slate-400 mt-1">Manage Docker images and check for updates</p>
+                <p class="text-slate-500 text-sm mt-1">
+                    Last update check:
+                    <span x-text="lastChecked ? formatDate(lastChecked) : 'not yet (it runs automatically every 6 hours)'"></span>
+                </p>
             </div>
             <div class="flex gap-3">
                 <button @click="checkForUpdates()"
@@ -329,6 +333,11 @@ function imagesComponent() {
         searchTerm: '',
         imageFilter: 'all',   // 'all' | 'updates' | 'dangling' | 'unused'
 
+        // Newest update-check time across all images (the scheduler writes it every 6 hours)
+        get lastChecked() {
+            return this.images.map(i => i.last_checked).filter(Boolean).sort().pop() || null;
+        },
+
         get filteredImages() {
             let list = this.images;
             if (this.imageFilter === 'updates') {
@@ -554,7 +563,7 @@ function imagesComponent() {
         async checkForUpdates() {
             this.loading = true;
             try {
-                const response = await fetch('/api/images/updates');
+                const response = await fetch('/api/images/updates', { method: 'POST', headers: getCSRFHeaders() });
                 const data = await response.json();
                 if (data.success) {
                     this.showToast(`Update check complete. ${data.count} updates available`, 'success');

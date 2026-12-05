@@ -394,49 +394,45 @@ def tag_image(name_or_id: str):
 
 
 @images_bp.route('/updates', methods=['GET'])
-def check_updates():
+def list_updates():
     """
-    Check all images for available updates.
+    List the images the last update check flagged. Reads stored results only: no registry calls.
 
     GET /api/images/updates
 
-    Success Response (200):
-    {
-        "success": true,
-        "data": [
-            {
-                "id": 1,
-                "repository": "nginx",
-                "tag": "latest",
-                "update_available": true
-            }
-        ],
-        "count": 1,
-        "message": "Update check complete"
-    }
+    Response (200): {"success": true, "data": [image, ...], "count": 1}
+    """
+    try:
+        with ImageManager() as manager:
+            updates = manager.images_with_updates()
+        return jsonify({"success": True, "data": updates, "count": len(updates)}), 200
+    except Exception:
+        logger.exception("Error listing image updates")
+        return jsonify({"success": False, "error": _MSG_UNEXPECTED_ERROR, "error_type": "ServerError"}), 500
 
-    Error Responses:
-    - 500: Server error
 
-    Educational:
-        This is a placeholder implementation. Full update detection
-        requires registry API integration to compare digests.
+@images_bp.route('/updates', methods=['POST'])
+def check_updates():
+    """
+    Check every tagged image against its registry now and store the result.
+
+    POST /api/images/updates
+
+    The scheduler does this every 6 hours; this is the "Check now" button. It asks the
+    registry about each image one by one, so it can take a while on a host with many images.
+
+    Response (200): {"success": true, "data": [images with updates], "count": 1,
+                     "message": "Update check complete"}
     """
     try:
         with ImageManager() as manager:
             updates = manager.check_for_updates()
-
         return jsonify({
             "success": True,
             "data": updates,
             "count": len(updates),
             "message": "Update check complete"
         }), 200
-
     except Exception:
         logger.exception("Error checking for updates")
-        return jsonify({
-            "success": False,
-            "error": _MSG_UNEXPECTED_ERROR,
-            "error_type": "ServerError"
-        }), 500
+        return jsonify({"success": False, "error": _MSG_UNEXPECTED_ERROR, "error_type": "ServerError"}), 500
