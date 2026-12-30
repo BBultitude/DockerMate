@@ -9,6 +9,7 @@ Endpoints:
 """
 
 from flask import Blueprint, request, jsonify
+from backend.api.errors import UNEXPECTED_ERROR
 from backend.services.compose_converter import ComposeConverter
 from backend.auth.middleware import require_auth
 import logging
@@ -65,7 +66,7 @@ def run_to_compose():
         logger.error(f"Error converting command: {e}")
         return jsonify({
             'success': False,
-            'error': str(e)
+            'error': UNEXPECTED_ERROR
         }), 500
 
 
@@ -130,5 +131,5 @@ def multiple_runs():
         logger.error(f"Error converting commands: {e}")
         return jsonify({
             'success': False,
-            'error': str(e)
+            'error': UNEXPECTED_ERROR
         }), 500

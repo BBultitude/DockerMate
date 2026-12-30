@@ -99,7 +99,20 @@ class StackManager:
 
     @staticmethod
     def _dir(name: str) -> str:
-        return os.path.join(Config.STACKS_DIR, name)
+        """The stack's folder. The one place a stack name becomes a path, so it is checked here, every time."""
+        root = os.path.realpath(Config.STACKS_DIR)
+        path = os.path.realpath(os.path.join(root, name)) if _NAME.match(name or '') else root
+        if not path.startswith(root + os.sep):
+            raise ValidationError("Stack name must start with a letter or digit and use only letters, digits, '_' or '-'")
+        return path
+
+    def _inside(self, name: str, rel: str) -> str:
+        """A path the stack's compose file names (e.g. env_file), kept inside the stack's own folder."""
+        folder = self._dir(name)
+        path = os.path.realpath(os.path.join(folder, rel))
+        if not path.startswith(folder + os.sep):
+            raise ValidationError(f"'{rel}' points outside the stack's folder")
+        return path
 
     def _file(self, name: str) -> str:
         return os.path.join(self._dir(name), COMPOSE_FILE)
@@ -107,7 +120,11 @@ class StackManager:
     def _find(self, name_or_id: str) -> str:
         """The stack's name if it exists (the name is also its id). Never builds a path from unchecked input."""
         name = (name_or_id or '').strip()
-        if not _NAME.match(name) or not os.path.isfile(self._file(name)):
+        try:
+            found = os.path.isfile(self._file(name))
+        except ValidationError:
+            found = False
+        if not found:
             raise StackNotFoundError(f"Stack '{name_or_id}' not found")
         return name
 
@@ -252,15 +269,14 @@ class StackManager:
         env_file: entries (Portainer writes `stack.env`), and `file:` of secrets and configs.
         Absolute paths and paths outside the stack folder are compose's business.
         """
-        folder = self._dir(name)
-
         def absent(path) -> Optional[str]:
             if not isinstance(path, str) or os.path.isabs(path) or path.startswith('~'):
                 return None
-            full = os.path.normpath(os.path.join(folder, path))
-            if not full.startswith(folder + os.sep) or os.path.exists(full):
-                return None
-            return path
+            try:
+                full = self._inside(name, path)
+            except ValidationError:
+                return None  # outside the folder: compose's business, not ours to create
+            return None if os.path.exists(full) else path
 
         env_files: List[str] = []
         for cfg in (data.get('services') or {}).values():
@@ -411,7 +427,7 @@ class StackManager:
         Lossy on purpose (see the warnings): the real file is always better when it can be found.
         """
         name = (name or '').strip()
-        if os.path.isdir(self._dir(name)) and _NAME.match(name):
+        if _NAME.match(name) and os.path.isdir(self._dir(name)):
             raise ValidationError(f"'{name}' is already a DockerMate stack")
         containers = self._containers_by_project().get(name)
         if not containers:
@@ -543,7 +559,7 @@ class StackManager:
                         f"The compose file reads {', '.join(missing['env_files'])} (env_file:). Paste that file's contents "
                         f"into the .env box and DockerMate saves it next to the compose file.")
                 for rel in missing['env_files']:  # Portainer keeps a stack's variables in one stack.env
-                    path = os.path.join(self._dir(name), rel)
+                    path = self._inside(name, rel)
                     os.makedirs(os.path.dirname(path), exist_ok=True)
                     self._write_env_text_to(path, env_text)
                     written.append(path)
@@ -656,9 +672,7 @@ class StackManager:
 
         # Remove only the files DockerMate owns. Anything else in the folder (data a compose file
         # bind-mounts, e.g. ./data) is the user's, so it stays, and so does the folder around it.
-        directory = os.path.realpath(self._dir(name))
-        if not directory.startswith(os.path.realpath(Config.STACKS_DIR) + os.sep):
-            raise StackNotFoundError(f"Stack '{name_or_id}' not found")
+        directory = self._dir(name)
         for owned in (COMPOSE_FILE, '.env', 'docker-compose.candidate.yml'):
             if os.path.isfile(os.path.join(directory, owned)):
                 os.remove(os.path.join(directory, owned))

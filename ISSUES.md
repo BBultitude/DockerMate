@@ -63,6 +63,16 @@ The CPU, memory and disk charts render as empty boxes on a fresh install.
 - The `/containers` tab title is just "DockerMate".
 - The browser console warns "cdn.tailwindcss.com should not be used in production" because `static/vendor/tailwind.js` compiles in the browser. See FEAT-B in Improvements.md.
 
+### Security scan (CodeQL)
+
+#### SEC-010: CodeQL alerts, December 2026 (fixed in code; some to dismiss in GitHub)
+**Priority:** Medium | **Where:** `backend/services/stack_manager.py`, `backend/api/*`, self-tests in `backend/auth/password_manager.py`, `backend/models/user.py`
+- **Path alerts (#121-#126, #128, #129, #139-#145):** `StackManager._dir()` is now the one place a stack name becomes a path (name pattern plus `realpath` inside the stacks folder), and `_inside()` does the same for files a compose file names (`env_file`). Tests: `test_a_stack_name_can_never_point_outside_the_stacks_folder`, `test_an_env_file_outside_the_stack_folder_is_never_written`.
+- **Clear-text logging (#134-#138):** the `__main__` self-tests no longer print passwords or hashes. **#133 (`manage.py`, temporary password) is intentional**: dismiss as "won't fix: one-time display on the admin's own terminal, never logged or stored".
+- **Exception exposure:** every `except Exception` handler now returns `UNEXPECTED_ERROR` (`backend/api/errors.py`) and logs the detail; the health-check failure text no longer includes the exception (this should also close #102). That covers 52 alerts. The other 67 return the text of DockerMate's own errors (`ValidationError`, `*NotFoundError`, `ContainerOperationError`, `DockerConnectionError`, ...) on purpose, because the UI shows it. Dismiss as "false positive: authored user-facing message, not a stack trace":
+  containers #8,#9,#11,#13,#14,#16,#17,#19,#20,#21,#23,#24,#25,#27,#28,#29,#31,#32,#33,#35,#36,#37,#39,#41,#42,#44,#45,#47,#48,#50,#51,#52,#57,#58,#59 · converter #2,#3 · cli #1 · images #61-#69 · stacks #95-#98 · volumes #105-#120.
+  Known limit: `DockerConnectionError` text can include Docker daemon wording (not paths or traces). Re-check after the next CodeQL scan; alert numbers refer to the scan before this change.
+
 ### Stacks
 
 #### STACK-002: An adopted draft writes environment secrets into the compose file in clear text

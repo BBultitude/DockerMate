@@ -21,6 +21,7 @@ import logging
 
 from flask import Blueprint, jsonify, request
 
+from backend.api.errors import UNEXPECTED_ERROR
 from backend.auth.middleware import require_auth
 from backend.extensions import limiter
 from backend.services.stack_manager import StackManager
@@ -44,7 +45,7 @@ def _respond(action, success_status: int = 200):
         return jsonify({'success': False, 'error': str(e), 'error_type': 'StackDeploymentError'}), 500
     except Exception as e:
         logger.exception("Unexpected error in stacks API")
-        return jsonify({'success': False, 'error': str(e), 'error_type': type(e).__name__}), 500
+        return jsonify({'success': False, 'error': UNEXPECTED_ERROR, 'error_type': 'ServerError'}), 500
 
 
 def _body() -> dict:

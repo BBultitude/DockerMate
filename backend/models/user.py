@@ -308,7 +308,7 @@ if __name__ == "__main__":
         # Test to_dict()
         print("\n3. Testing to_dict()...")
         user_dict = user.to_dict()
-        print(f"   User dict (safe): {json.dumps(user_dict, indent=2)}")
+        print(f"   User dict keys: {sorted(user_dict)}")
         
         # Test static methods
         print("\n4. Testing static methods...")

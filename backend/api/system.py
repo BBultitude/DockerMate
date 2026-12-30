@@ -25,6 +25,7 @@ import logging
 import time
 from flask import Blueprint, jsonify
 
+from backend.api.errors import UNEXPECTED_ERROR
 from backend.utils.hardware_detector import get_hardware
 from backend.models.database import SessionLocal
 
@@ -87,7 +88,7 @@ def get_system_info():
         logger.error(f"Failed to get system info: {e}")
         return jsonify({
             "success": False,
-            "error": str(e)
+            "error": UNEXPECTED_ERROR
         }), 500
 
 
@@ -139,7 +140,7 @@ def get_hardware_profile():
         logger.exception(f"Failed to get hardware profile: {e}")
         return jsonify({
             "success": False,
-            "error": f"Failed to retrieve hardware information: {str(e)}",
+            "error": "Failed to retrieve hardware information",
             "error_type": "ServerError"
         }), 500
 
@@ -147,7 +148,7 @@ def get_hardware_profile():
 def _check_failed(domain, name, error):
     """A health check that throws must not look healthy."""
     logger.warning(f"{name} health check failed: {error}")
-    return "warning", [{"domain": domain, "message": f"{name} check failed: {error}"}]
+    return "warning", [{"domain": domain, "message": f"{name} check failed (see the DockerMate log)"}]
 
 
 def _hc_database():
@@ -536,7 +537,7 @@ def get_health_metrics():
         logger.error(f"Failed to get health metrics: {e}", exc_info=True)
         return jsonify({
             'success': False,
-            'error': str(e),
+            'error': UNEXPECTED_ERROR,
             'error_type': 'ServerError'
         }), 500
 
@@ -613,6 +614,6 @@ def get_container_health(container_id):
         logger.error(f"Failed to get container health: {e}", exc_info=True)
         return jsonify({
             'success': False,
-            'error': str(e),
+            'error': UNEXPECTED_ERROR,
             'error_type': 'ServerError'
         }), 500

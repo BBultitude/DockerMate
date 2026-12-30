@@ -73,6 +73,7 @@ def _apply_temp_password(user, db, password_manager_cls, logger, datetime, timez
     user.password_reset_at = datetime.now(timezone.utc)
     db.commit()
     logger.info("Password reset via CLI (temporary password)")
+    # intentional: one-time display on the admin's own terminal, never logged or stored
     print(f"\n  ✓  Temporary password set:  {temp_password}")
     print("      User must change password on next login.\n")
 

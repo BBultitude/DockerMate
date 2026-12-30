@@ -24,6 +24,7 @@ Usage
 import logging
 from flask import Blueprint, jsonify, request
 
+from backend.api.errors import UNEXPECTED_ERROR
 from backend.services.network_manager import NetworkManager
 from backend.extensions import mutation_limit
 
@@ -52,7 +53,7 @@ def list_networks():
         return jsonify({'success': True, 'data': networks, 'count': len(networks)}), 200
     except Exception as e:
         logger.exception(f"list_networks failed: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return jsonify({'success': False, 'error': UNEXPECTED_ERROR}), 500
 
 
 # ------------------------------------------------------------------
@@ -102,7 +103,7 @@ def create_network():
 
     except Exception as e:
         logger.exception(f"create_network failed: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return jsonify({'success': False, 'error': UNEXPECTED_ERROR}), 500
 
 
 # ------------------------------------------------------------------
@@ -125,7 +126,7 @@ def recommend_subnets():
 
     except Exception as e:
         logger.exception(f"recommend_subnets failed: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return jsonify({'success': False, 'error': UNEXPECTED_ERROR}), 500
 
 
 # ------------------------------------------------------------------
@@ -156,7 +157,7 @@ def validate_subnet():
 
     except Exception as e:
         logger.exception(f"validate_subnet failed: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return jsonify({'success': False, 'error': UNEXPECTED_ERROR}), 500
 
 
 # ------------------------------------------------------------------
@@ -179,7 +180,7 @@ def generate_docs():
 
     except Exception as e:
         logger.exception(f"generate_docs failed: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return jsonify({'success': False, 'error': UNEXPECTED_ERROR}), 500
 
 
 # ------------------------------------------------------------------
@@ -205,7 +206,7 @@ def get_network(network_id):
 
     except Exception as e:
         logger.exception(f"get_network failed: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return jsonify({'success': False, 'error': UNEXPECTED_ERROR}), 500
 
 
 # ------------------------------------------------------------------
@@ -234,7 +235,7 @@ def get_ip_allocations(network_id):
 
     except Exception as e:
         logger.exception(f"get_ip_allocations failed: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return jsonify({'success': False, 'error': UNEXPECTED_ERROR}), 500
 
 
 # ------------------------------------------------------------------
@@ -255,7 +256,7 @@ def next_free_ip(network_id):
         return jsonify(result), (200 if result['success'] else 404)
     except Exception as e:
         logger.exception(f"next_free_ip failed: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return jsonify({'success': False, 'error': UNEXPECTED_ERROR}), 500
 
 
 # ------------------------------------------------------------------
@@ -302,7 +303,7 @@ def reserve_ips(network_id):
 
     except Exception as e:
         logger.exception(f"reserve_ips failed: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return jsonify({'success': False, 'error': UNEXPECTED_ERROR}), 500
 
 
 # ------------------------------------------------------------------
@@ -327,7 +328,7 @@ def delete_reservation(network_id, range_name):
 
     except Exception as e:
         logger.exception(f"delete_reservation failed: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return jsonify({'success': False, 'error': UNEXPECTED_ERROR}), 500
 
 
 # ------------------------------------------------------------------
@@ -361,7 +362,7 @@ def connect_container(network_id):
 
     except Exception as e:
         logger.exception(f"connect_container failed: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return jsonify({'success': False, 'error': UNEXPECTED_ERROR}), 500
 
 
 @networks_bp.route('/<network_id>/connect/<container_id>', methods=['DELETE'])
@@ -382,7 +383,7 @@ def disconnect_container(network_id, container_id):
 
     except Exception as e:
         logger.exception(f"disconnect_container failed: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return jsonify({'success': False, 'error': UNEXPECTED_ERROR}), 500
 
 
 # ------------------------------------------------------------------
@@ -409,7 +410,7 @@ def adopt_network(network_id):
 
     except Exception as e:
         logger.exception(f"adopt_network failed: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return jsonify({'success': False, 'error': UNEXPECTED_ERROR}), 500
 
 
 @networks_bp.route('/<network_id>/adopt', methods=['DELETE'])
@@ -431,7 +432,7 @@ def release_network(network_id):
 
     except Exception as e:
         logger.exception(f"release_network failed: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return jsonify({'success': False, 'error': UNEXPECTED_ERROR}), 500
 
 
 # ------------------------------------------------------------------
@@ -458,4 +459,4 @@ def delete_network(network_id):
 
     except Exception as e:
         logger.exception(f"delete_network failed: {e}")
-        return jsonify({'success': False, 'error': str(e)}), 500
+        return jsonify({'success': False, 'error': UNEXPECTED_ERROR}), 500

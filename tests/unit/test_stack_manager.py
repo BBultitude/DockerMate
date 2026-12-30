@@ -495,3 +495,20 @@ def test_details_show_the_image_the_container_was_created_from_and_adoption_mark
     assert details[0]['image'] == 'nginx:1.27'  # not tags[0], which can be any of the image's tags
     notes = {(a.kind, a.name, a.key): a.value for a in db.query(Annotation)}
     assert notes[('container', 'media-web-1', 'managed')] == 'true' and created['success']
+
+
+@pytest.mark.parametrize('name', ['../evil', 'a/../../b', '/etc', '..', ''])
+def test_a_stack_name_can_never_point_outside_the_stacks_folder(env, name):
+    with StackManager() as manager:
+        with pytest.raises(StackNotFoundError):
+            manager._find(name)
+        with pytest.raises(ValidationError):
+            manager._dir(name)
+
+
+def test_an_env_file_outside_the_stack_folder_is_never_written(env):
+    yaml_text = "services:\n  web:\n    image: nginx\n    env_file: ../../escape.env\n"
+    with StackManager() as manager:
+        manager.create_stack('web', yaml_text, env_text='A=1')
+    assert not (env.dir.parent / 'escape.env').exists()
+    assert not (env.dir.parent.parent / 'escape.env').exists()

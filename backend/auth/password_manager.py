@@ -427,8 +427,7 @@ if __name__ == "__main__":
     print("\n1. Testing password hashing...")
     password = "TestPassword123"
     hashed = PasswordManager.hash_password(password)
-    print(f"   Original: {password}")
-    print(f"   Hashed:   {hashed[:20]}... ({len(hashed)} chars)")
+    print(f"   Hash length: {len(hashed)} chars")
     print("   ✅ Hash generated")
     
     # Test 2: Password verification
@@ -457,9 +456,9 @@ if __name__ == "__main__":
         label = PasswordManager.get_strength_label(result['strength'])
         
         if result['valid'] == should_be_valid:
-            print(f"   ✅ '{test_pw}': {label} (valid={result['valid']})")
+            print(f"   ✅ test password #{test_passwords.index((test_pw, should_be_valid)) + 1}: {label} (valid={result['valid']})")
         else:
-            print(f"   ❌ '{test_pw}': Expected valid={should_be_valid}, got {result['valid']}")
+            print(f"   ❌ test password #{test_passwords.index((test_pw, should_be_valid)) + 1}: Expected valid={should_be_valid}, got {result['valid']}")
         
         if result['issues']:
             for issue in result['issues']:
@@ -468,7 +467,7 @@ if __name__ == "__main__":
     # Test 4: Temporary password generation
     print("\n4. Testing temporary password generation...")
     temp_password = PasswordManager.generate_temp_password()
-    print(f"   Generated: {temp_password}")
+    print(f"   Generated a {len(temp_password)}-character password")
     
     validation = PasswordManager.validate_password_strength(temp_password)
     if validation['valid']:
