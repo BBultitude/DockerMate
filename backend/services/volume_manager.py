@@ -47,6 +47,7 @@ from config import Config
 logger = logging.getLogger(__name__)
 
 _HELPER_IMAGE = 'alpine'
+COMPOSE_PROJECT_LABEL = 'com.docker.compose.project'
 _BACKUP_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]*\.tar\.gz$')
 _DF_TTL = 30  # seconds; `docker system df` is slow on hosts with many volumes
 
@@ -102,6 +103,7 @@ class VolumeManager:
             'options': attrs.get('Options') or {},
             'size_bytes': sizes.get(name),
             'managed': annotations.is_managed(attrs.get('Labels'), notes.get(name)),
+            'compose_project': (attrs.get('Labels') or {}).get(COMPOSE_PROJECT_LABEL),
             'created_at': attrs.get('CreatedAt'),
             'containers_using': len(usage),
             'container_names': [c['name'].lstrip('/') for c in usage],
@@ -250,10 +252,14 @@ class VolumeManager:
             notes = annotations.all_for(self.db, 'volume')
             sizes = _volume_sizes(client)
 
-            deleted, skipped_external, space_reclaimed = [], [], 0
+            deleted, skipped_external, skipped_compose, space_reclaimed = [], [], [], 0
             for docker_volume in client.volumes.list():
                 name = docker_volume.name
                 if name in usage_map:
+                    continue
+                if (docker_volume.attrs.get('Labels') or {}).get(COMPOSE_PROJECT_LABEL):
+                    # a stopped or removed project keeps its data here for the next `compose up`
+                    skipped_compose.append(name)
                     continue
                 if not annotations.is_managed(docker_volume.attrs.get('Labels'), notes.get(name)):
                     skipped_external.append(name)
@@ -271,12 +277,15 @@ class VolumeManager:
             message = f"Pruned {len(deleted)} unused volumes"
             if skipped_external:
                 message += f" (left {len(skipped_external)} unmanaged unused volume(s) alone)"
+            if skipped_compose:
+                message += f" (left {len(skipped_compose)} compose project volume(s) alone)"
             logger.info(message)
             return {
                 'success': True,
                 'volumes_deleted': deleted,
                 'count': len(deleted),
                 'skipped_external': skipped_external,
+                'skipped_compose': skipped_compose,
                 'space_reclaimed': space_reclaimed,
                 'message': message,
             }

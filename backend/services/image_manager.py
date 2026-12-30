@@ -6,7 +6,7 @@ Docker images, read live from the Docker daemon. Docker is the source of truth
 for what exists; the database only holds our own notes about images, keyed by
 image ID (annotations table, kind 'image'):
 
-* ``last_tag``         the tag the image had last time we saw it tagged. When a pull
+* ``last_name``        the repo:tag the image had last time we saw it tagged. When a pull
                        moves the tag to a newer image, the old one becomes <none> and
                        this is how the UI can say "was nginx:latest".
 * ``update_available`` / ``remote_digest`` / ``last_checked``
@@ -89,24 +89,35 @@ class ImageManager:
             'pulled_at': None if not last_tagged or last_tagged.startswith(_NEVER_TAGGED) else last_tagged,
         }
 
+    @staticmethod
+    def _repository_from_digests(docker_image) -> Optional[str]:
+        """Docker keeps `repo@sha256:...` on an untagged image it pulled, so the repository survives."""
+        for ref in docker_image.attrs.get('RepoDigests') or []:
+            if '@' in ref:
+                return ref.split('@')[0]
+        return None
+
     def _describe(self, docker_image, notes: Dict[str, Dict[str, str]]) -> Dict[str, Any]:
         """One image in the API/UI shape, with our notes merged in."""
         meta = self._extract_image_metadata(docker_image)
         note = notes.get(meta['image_id'], {})
         is_dangling = meta['tag'] == _NONE_TAG
+        previous_name = None
+        if is_dangling:
+            previous_name = note.get('last_name') or self._repository_from_digests(docker_image)
         return {
             'id': meta['image_id'],
             **meta,
             'full_name': f"{meta['repository']}:{meta['tag']}",
-            'previous_tag': note.get('last_tag') if is_dangling else None,
+            'previous_name': previous_name,
             'last_checked': note.get('last_checked'),
             'update_available': note.get('update_available') == 'true',
         }
 
     def _remember_tags(self, images: List[Any], notes: Dict[str, Dict[str, str]]) -> None:
         """
-        Keep the `last_tag` note current, so an image that later becomes <none> still
-        knows what it used to be called, and drop notes for images that are gone.
+        Keep the `last_name` note (repo:tag) current, so an image that later becomes <none>
+        still knows what it used to be called, and drop notes for images that are gone.
         """
         changes: Dict[str, Dict[str, Optional[str]]] = {}
         dangling_without_note = []
@@ -114,16 +125,17 @@ class ImageManager:
             meta = self._extract_image_metadata(img)
             note = notes.get(meta['image_id'], {})
             if meta['tag'] != _NONE_TAG:
-                if note.get('last_tag') != meta['tag']:
-                    changes[meta['image_id']] = {'last_tag': meta['tag']}
-            elif not note.get('last_tag'):
+                full_name = f"{meta['repository']}:{meta['tag']}"
+                if note.get('last_name') != full_name:
+                    changes[meta['image_id']] = {'last_name': full_name}
+            elif not note.get('last_name'):
                 dangling_without_note.append(meta['image_id'])
 
         # A dangling image we never saw tagged: a container that still uses it remembers the name
         if dangling_without_note:
-            for image_id, tag in self._tags_from_containers(set(dangling_without_note)).items():
-                changes[image_id] = {'last_tag': tag}
-                notes.setdefault(image_id, {})['last_tag'] = tag
+            for image_id, name in self._names_from_containers(set(dangling_without_note)).items():
+                changes[image_id] = {'last_name': name}
+                notes.setdefault(image_id, {})['last_name'] = name
 
         for image_id, values in changes.items():
             notes.setdefault(image_id, {}).update(values)
@@ -131,8 +143,8 @@ class ImageManager:
         annotations.forget_missing(self.db, 'image', {self._extract_image_metadata(i)['image_id'] for i in images})
 
     @staticmethod
-    def _tags_from_containers(image_ids: set) -> Dict[str, str]:
-        """image_id -> tag, from the image name written in the config of containers using it."""
+    def _names_from_containers(image_ids: set) -> Dict[str, str]:
+        """image_id -> repo:tag, from the image name written in the config of containers using it."""
         found: Dict[str, str] = {}
         try:
             for container in get_docker_client().containers.list(all=True):
@@ -141,7 +153,7 @@ class ImageManager:
                 if image_id in image_ids and image_id not in found and ':' in name:
                     repository, tag = split_image_ref(name)
                     if repository and tag and not tag.startswith(_SHA256_PREFIX) and len(tag) < 64:
-                        found[image_id] = tag
+                        found[image_id] = f"{repository}:{tag}"
         except Exception as e:
             logger.warning(f"Could not infer previous tags from containers: {e}")
         return found

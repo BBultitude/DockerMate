@@ -56,6 +56,17 @@ def _compose_command() -> List[str]:
     return [standalone] if standalone else ['docker', 'compose']
 
 
+def _escape_dollars(value: Any) -> Any:
+    """Compose reads $VAR in a file as interpolation; a literal $ must be written $$."""
+    if isinstance(value, str):
+        return value.replace('$', '$$')
+    if isinstance(value, list):
+        return [_escape_dollars(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _escape_dollars(v) for k, v in value.items()}
+    return value
+
+
 def _tail(text: str, lines: int = 8) -> str:
     """The last few lines of compose output: that is where its error is."""
     kept = [line for line in (text or '').strip().splitlines() if line.strip()]
@@ -139,7 +150,10 @@ class StackManager:
 
     def _write_env_text(self, name: str, env_text: str) -> None:
         """An existing .env (e.g. from Portainer or an old server) is kept as it is; compose validates it."""
-        self._write(os.path.join(self._dir(name), '.env'), env_text.rstrip('\n') + '\n')
+        self._write_env_text_to(os.path.join(self._dir(name), '.env'), env_text)
+
+    def _write_env_text_to(self, path: str, env_text: str) -> None:
+        self._write(path, env_text.rstrip('\n') + '\n')
 
     def _read_env(self, name: str) -> Dict[str, str]:
         path = os.path.join(self._dir(name), '.env')
@@ -159,13 +173,13 @@ class StackManager:
         """Run one compose action for a stack and return its output; raise StackDeploymentError on failure."""
         directory = self._dir(name)
         file = file or self._file(name)
-        env_file = os.path.join(directory, '.env')
-        argv = cli.stack_argv(
-            action, name, file,
-            project_directory=host_path(directory) if host_path(directory) != directory else None,
-            env_file=env_file if os.path.isfile(env_file) else None,
-            **options,
-        )
+        if host_path(directory) != directory:
+            # Inside DockerMate's own container the stacks folder is not where the host (and so the Docker
+            # daemon) sees it: run compose where the paths are the host's, so env_file, secrets, configs and
+            # relative binds all resolve.
+            argv = cli.stack_argv(action, name, host_path(file), **options)
+            return self._run_in_helper(action, argv[2:], host_path(directory))
+        argv = cli.stack_argv(action, name, file, **options)
         command = _compose_command() + argv[2:]  # argv starts with ['docker', 'compose']
         logger.info(f"Running: {' '.join(command)}")
         try:
@@ -178,12 +192,91 @@ class StackManager:
             raise StackDeploymentError(_tail(result.stderr or result.stdout))
         return (result.stdout or '') + (result.stderr or '')
 
+    @staticmethod
+    def _run_in_helper(action: str, compose_args: List[str], host_dir: str) -> str:
+        """Run compose in a short-lived copy of DockerMate's own image, with the stacks folder mounted at its
+        real host path. Returns compose's output; raises StackDeploymentError on failure."""
+        binary = shutil.which('docker-compose')
+        if not binary:
+            raise StackDeploymentError("docker compose is not installed in DockerMate's image")
+        client = get_docker_client()
+        try:
+            own = client.containers.get(os.environ.get('HOSTNAME', ''))
+        except Exception as e:
+            raise StackDeploymentError(f"Could not find DockerMate's own container to run compose with: {e}")
+        stacks_root = host_path(Config.STACKS_DIR)
+        socket = next((m.get('Source') for m in own.attrs.get('Mounts', [])
+                       if m.get('Destination') == '/var/run/docker.sock'), None) or '/var/run/docker.sock'
+        logger.info(f"Running in a helper container: docker-compose {' '.join(compose_args)}")
+        helper = None
+        try:
+            helper = client.containers.run(
+                own.attrs['Image'], command=compose_args, entrypoint=[binary], detach=True,
+                user=own.attrs.get('Config', {}).get('User') or None,
+                group_add=own.attrs.get('HostConfig', {}).get('GroupAdd') or None,
+                working_dir=host_dir, network_mode='none',
+                volumes={socket: {'bind': '/var/run/docker.sock', 'mode': 'rw'},
+                         stacks_root: {'bind': stacks_root, 'mode': 'ro'}},
+                labels={'com.dockermate.helper': 'compose'},
+            )
+            try:
+                code = helper.wait(timeout=_TIMEOUTS[action]).get('StatusCode', 1)
+            except Exception:  # the SDK raises its read timeout here
+                helper.kill()
+                raise StackDeploymentError(f"docker compose {action} took longer than {_TIMEOUTS[action]} seconds")
+            output = helper.logs(stdout=True, stderr=True).decode('utf-8', errors='replace')
+        except StackDeploymentError:
+            raise
+        except Exception as e:
+            raise StackDeploymentError(f"Could not start the compose helper container: {e}")
+        finally:
+            if helper is not None:
+                try:
+                    helper.remove(force=True)
+                except Exception as e:
+                    logger.warning(f"Could not remove the compose helper container: {e}")
+        if code != 0:
+            raise StackDeploymentError(_tail(output))
+        return output
+
     def _validate_with_compose(self, name: str, candidate_file: str) -> str:
         """Let compose itself judge the file (variables, networks, depends_on...). Returns its warnings."""
         try:
             return self._run(name, 'config', file=candidate_file)
         except StackDeploymentError as e:
             raise ValidationError(f"docker compose rejected the file: {e}")
+
+    def _missing_files(self, name: str, data: dict) -> Dict[str, List[str]]:
+        """Relative files the compose file reads from its own folder that are not there yet.
+
+        env_file: entries (Portainer writes `stack.env`), and `file:` of secrets and configs.
+        Absolute paths and paths outside the stack folder are compose's business.
+        """
+        folder = self._dir(name)
+
+        def absent(path) -> Optional[str]:
+            if not isinstance(path, str) or os.path.isabs(path) or path.startswith('~'):
+                return None
+            full = os.path.normpath(os.path.join(folder, path))
+            if not full.startswith(folder + os.sep) or os.path.exists(full):
+                return None
+            return path
+
+        env_files: List[str] = []
+        for cfg in (data.get('services') or {}).values():
+            entries = cfg.get('env_file') if isinstance(cfg, dict) else None
+            for entry in [entries] if isinstance(entries, (str, dict)) else entries or []:
+                if isinstance(entry, dict):
+                    entry = entry.get('path') if entry.get('required') is not False else None
+                if absent(entry) and entry not in env_files:
+                    env_files.append(entry)
+        others: List[str] = []
+        for kind in ('secrets', 'configs'):
+            for key, cfg in (data.get(kind) or {}).items():
+                path = absent(cfg.get('file')) if isinstance(cfg, dict) else None
+                if path and path not in others:
+                    others.append(path)
+        return {'env_files': env_files, 'other_files': others}
 
     def _preflight(self, name: str, data: dict, compose_output: str) -> List[str]:
         """Things that would make a deploy differ from what the user expects, e.g. after moving a stack in."""
@@ -357,15 +450,17 @@ class StackManager:
             if mounts:
                 svc['volumes'] = mounts
             if p['env_vars']:
-                svc['environment'] = p['env_vars']
-            extra_labels = {k: v for k, v in p['labels'].items() if not k.startswith('com.docker.compose.')}
+                svc['environment'] = _escape_dollars(p['env_vars'])
+            # compose's own labels are rebuilt on deploy; org.opencontainers.* ones belong to the image
+            extra_labels = {k: v for k, v in p['labels'].items()
+                            if not k.startswith(('com.docker.compose.', 'org.opencontainers.image.'))}
             if extra_labels:
-                svc['labels'] = extra_labels
+                svc['labels'] = _escape_dollars(extra_labels)
             if p['restart_policy'] and p['restart_policy'] != 'no':
                 svc['restart'] = p['restart_policy']
             for key, image_key in (('command', 'Cmd'), ('entrypoint', 'Entrypoint')):
                 if cfg.get(image_key) and cfg.get(image_key) != image_cfg.get(image_key):
-                    svc[key] = cfg[image_key]
+                    svc[key] = _escape_dollars(cfg[image_key])
             if cfg.get('User') and cfg.get('User') != image_cfg.get('User'):
                 svc['user'] = cfg['User']
             if host.get('Privileged'):
@@ -395,7 +490,7 @@ class StackManager:
         return {
             'success': True,
             'name': name,
-            'compose_yaml': yaml.safe_dump(data, sort_keys=False),
+            'compose_yaml': yaml.safe_dump(data, sort_keys=False, allow_unicode=True),
             'original_file': first.get('com.docker.compose.project.config_files'),
             'original_folder': first.get('com.docker.compose.project.working_dir'),
             'warnings': [
@@ -421,21 +516,53 @@ class StackManager:
         asked_name, name = name, self._sanitize_name(name)
         if not _NAME.match(name):
             raise ValidationError("Stack name must start with a letter or digit and use only letters, digits, '_' or '-'")
-        if os.path.exists(self._dir(name)):
+        if os.path.exists(self._file(name)):
             raise ValidationError(f"Stack '{name}' already exists")
         data = self._parse_yaml(compose_yaml)
 
-        os.makedirs(self._dir(name))
+        # The folder may already exist with files copied in for this stack; then only what we write is undone on failure
+        made_folder = not os.path.exists(self._dir(name))
+        written: List[str] = []
+        os.makedirs(self._dir(name), exist_ok=True)
         try:
             self._write(self._file(name), compose_yaml)
-            if env_text and env_text.strip():
+            written.append(self._file(name))
+            has_env_text = bool(env_text and env_text.strip())
+            if has_env_text:
                 self._write_env_text(name, env_text)
             else:
                 self._write_env(name, env_vars)
+            if has_env_text or env_vars:
+                written.append(os.path.join(self._dir(name), '.env'))
+
+            missing = self._missing_files(name, data)
+            extra_notes: List[str] = []
+            if missing['env_files']:
+                if not has_env_text:
+                    raise ValidationError(
+                        f"The compose file reads {', '.join(missing['env_files'])} (env_file:). Paste that file's contents "
+                        f"into the .env box and DockerMate saves it next to the compose file.")
+                for rel in missing['env_files']:  # Portainer keeps a stack's variables in one stack.env
+                    path = os.path.join(self._dir(name), rel)
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    self._write_env_text_to(path, env_text)
+                    written.append(path)
+                    extra_notes.append(f"Saved the .env contents as {rel}, which the compose file reads (env_file).")
+            if missing['other_files']:
+                raise ValidationError(
+                    f"The compose file needs these files next to it: {', '.join(missing['other_files'])}. DockerMate cannot "
+                    f"upload them: create the folder {host_path(self._dir(name))} if needed, copy them into it, then import again "
+                    f"(a folder without a docker-compose.yml is fine).")
+
             compose_output = self._validate_with_compose(name, self._file(name))
-            warnings = self._preflight(name, data, compose_output)
+            warnings = extra_notes + self._preflight(name, data, compose_output)
         except Exception:
-            shutil.rmtree(self._dir(name), ignore_errors=True)  # a half-made stack must not stay behind
+            if made_folder:
+                shutil.rmtree(self._dir(name), ignore_errors=True)  # a half-made stack must not stay behind
+            else:
+                for path in written:
+                    if os.path.exists(path):
+                        os.remove(path)
             raise
 
         if description:

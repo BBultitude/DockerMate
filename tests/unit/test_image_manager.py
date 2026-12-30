@@ -78,8 +78,8 @@ def test_a_retagged_image_remembers_what_it_was_called(docker):
         docker.images.list.return_value = [FakeImage('old', []), FakeImage('new', ['nginx:latest'], 'sha256:d2')]
         by_id = {i['image_id']: i for i in m.list_images()}
 
-    assert by_id['old']['tag'] == '<none>' and by_id['old']['previous_tag'] == 'latest'
-    assert by_id['new']['previous_tag'] is None
+    assert by_id['old']['tag'] == '<none>' and by_id['old']['previous_name'] == 'nginx:latest'
+    assert by_id['new']['previous_name'] is None
 
 
 def test_a_dangling_image_never_seen_tagged_is_named_by_a_container_using_it(docker):
@@ -90,7 +90,17 @@ def test_a_dangling_image_never_seen_tagged_is_named_by_a_container_using_it(doc
     docker.containers.list.return_value = [container]
 
     with ImageManager() as m:
-        assert m.list_images()[0]['previous_tag'] == '7'
+        assert m.list_images()[0]['previous_name'] == 'redis:7'
+
+
+def test_a_dangling_image_with_no_note_and_no_container_still_names_its_repository(docker):
+    ghost = FakeImage('ghost', [])
+    ghost.attrs['RepoDigests'] = ['dperson/samba@sha256:abc']
+    docker.images.list.return_value = [ghost]
+    docker.containers.list.return_value = []
+
+    with ImageManager() as m:
+        assert m.list_images()[0]['previous_name'] == 'dperson/samba'
 
 
 def test_update_check_flags_changed_digests_and_keeps_status_when_the_registry_is_unreachable(docker):

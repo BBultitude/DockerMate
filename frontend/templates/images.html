@@ -107,9 +107,9 @@
                             <div class="flex items-center gap-3 mb-2">
                                 <div class="flex flex-col">
                                     <h3 class="text-xl font-semibold text-white font-mono" x-text="image.full_name">Image</h3>
-                                    <span x-show="image.tag === '<none>' && image.previous_tag"
+                                    <span x-show="image.tag === '<none>' && image.previous_name"
                                           class="text-yellow-400 text-sm mt-1">
-                                        (was <span x-text="image.repository + ':' + image.previous_tag"></span>)
+                                        (was <span x-text="image.previous_name"></span>)
                                     </span>
                                 </div>
                                 <span x-show="image.tag === '<none>'"
@@ -351,7 +351,7 @@ function imagesComponent() {
             if (term) {
                 list = list.filter(img =>
                     (img.full_name || '').toLowerCase().includes(term) ||
-                    (img.previous_tag && img.previous_tag.toLowerCase().includes(term))
+                    (img.previous_name && img.previous_name.toLowerCase().includes(term))
                 );
             }
             // STABLE SORT by name to prevent flickering

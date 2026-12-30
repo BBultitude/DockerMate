@@ -276,9 +276,9 @@ services:
 
                 <!-- Existing .env -->
                 <div>
-                    <label for="stack-create-env" class="block text-slate-300 text-sm font-medium mb-1">.env (optional)</label>
+                    <label for="stack-create-env" class="block text-slate-300 text-sm font-medium mb-1">.env / stack.env (optional)</label>
                     <textarea id="stack-create-env" x-model="createModal.envText" rows="3" spellcheck="false"
-                              placeholder="KEY=value (variables the compose file uses)"
+                              placeholder="KEY=value (variables the compose file uses; also saved as stack.env if the file has env_file: stack.env)"
                               class="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 font-mono text-sm"></textarea>
                     <input type="file" accept=".env,.txt" aria-label="Load .env from a file" @change="loadFile($event, 'envText')" class="block text-xs text-slate-300 mt-1">
                 </div>
@@ -845,10 +845,11 @@ function stacksComponent() {
             return null;
         },
         validateTopLevelKeys(parsed) {
-            const invalidKeys = ['port', 'ports', 'volume', 'volumes', 'environment', 'networks', 'depends_on', 'command', 'entrypoint'];
-            for (const key of invalidKeys) {
-                if (parsed[key]) {
-                    return `"${key}:" should be under a service, not at root level (check indentation)`;
+            // Real compose root keys; anything else is almost always a service setting with the wrong indentation
+            const allowed = ['name', 'version', 'services', 'networks', 'volumes', 'configs', 'secrets', 'include', 'models'];
+            for (const key of Object.keys(parsed)) {
+                if (!allowed.includes(key) && !key.startsWith('x-')) {
+                    return `"${key}:" is not a compose root key; it belongs under a service (check indentation)`;
                 }
             }
             return null;

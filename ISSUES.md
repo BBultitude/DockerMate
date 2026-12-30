@@ -120,6 +120,10 @@ These came from the Feb 2026 audit and were not re-proven this round. They stay 
 | Stack details image | The details view showed an arbitrary tag; it now shows the image the container was created from. |
 | Adopted containers | Adopting a project now marks its containers managed immediately. |
 | Dependencies | Werkzeug and cryptography vulnerabilities cleared (`pip-audit` reports none). |
+| VOL-002 | After the v3 migration every old volume showed MANAGED (the old table defaulted the flag on), so Prune Unused could delete volumes DockerMate never created. A follow-up migration clears those notes; prune also never touches volumes that carry a compose project label, and the card says which project owns an unused volume. Found on the Raspberry Pi. |
+| IMG-002 | A dangling image showed `(was <none>:latest)`: only the tag was remembered. It now keeps `repo:tag`, falling back to the repository in Docker's `RepoDigests`, then to a container's configured image. |
+| STACK-004 | "Validate YAML" rejected any file with a top-level `volumes:` or `networks:` (valid compose). It now checks against the real compose root keys. |
+| STACK-005 | Importing a stack that uses `env_file:` (Portainer's `stack.env`), `secrets:` or `configs:` files failed, because compose ran with a host project path the container cannot see. Compose now runs in a short-lived helper container that sees the stacks folder at its real host path, and import saves the .env box as the referenced env file. Drafts also keep non-ASCII text readable, escape `$`, and leave out image labels. |
 
 Earlier resolved items (Sprints 1-5, RC1, RC2) are in [docs/archive/ISSUES-history.md](docs/archive/ISSUES-history.md).
 

@@ -153,16 +153,64 @@ def test_commands_match_what_the_ui_shows(env):
     assert env.commands[0][:2] == ['docker', 'compose'] and shown['down'][-2:] == ['down', '-v']
 
 
-def test_env_file_and_host_project_directory_are_added_only_when_needed(env):
+def _helper_container(code=0, output=b''):
+    helper = MagicMock()
+    helper.wait.return_value = {'StatusCode': code}
+    helper.logs.return_value = output
+    return helper
+
+
+def _in_container(env, helper):
+    """Pretend DockerMate runs in a container whose stacks folder lives at /srv/dockermate on the host."""
+    own = MagicMock()
+    own.attrs = {'Image': 'sha256:own', 'Config': {'User': 'dockermate'}, 'HostConfig': {'GroupAdd': ['999']},
+                 'Mounts': [{'Destination': '/var/run/docker.sock', 'Source': '/var/run/docker.sock'}]}
+    env.client.containers.get.return_value = own
+    env.client.containers.run.return_value = helper
+    return (patch.object(stack_manager, 'host_path', side_effect=lambda p: '/srv/dockermate' + p[len(str(env.dir)):]),
+            patch.object(stack_manager.shutil, 'which', return_value='/usr/local/bin/docker-compose'))
+
+
+def test_inside_a_container_compose_runs_in_a_helper_that_sees_the_host_paths(env):
+    helper = _helper_container()
     with StackManager() as m:
-        m.create_stack('media', YAML, env_vars={'TZ': 'UTC'})
+        m.create_stack('media', YAML)
         env.commands.clear()
-        with patch.object(stack_manager, 'host_path', side_effect=lambda p: '/srv/dockermate' + p[len(str(env.dir)):]):
+        host, which = _in_container(env, helper)
+        with host, which:
             m.deploy_stack('media')
 
-    command = env.commands[0]
-    assert command[command.index('--project-directory') + 1] == '/srv/dockermate/media'
-    assert command[command.index('--env-file') + 1] == str(env.dir / 'media' / '.env')
+    assert env.commands == []  # nothing ran in DockerMate's own container
+    kwargs = env.client.containers.run.call_args.kwargs
+    assert env.client.containers.run.call_args.args == ('sha256:own',)
+    assert kwargs['entrypoint'] == ['/usr/local/bin/docker-compose'] and kwargs['working_dir'] == '/srv/dockermate/media'
+    assert kwargs['command'] == cli.stack_argv('deploy', 'media', '/srv/dockermate/media/docker-compose.yml')[2:]
+    assert kwargs['user'] == 'dockermate' and kwargs['group_add'] == ['999'] and kwargs['network_mode'] == 'none'
+    assert kwargs['volumes']['/srv/dockermate'] == {'bind': '/srv/dockermate', 'mode': 'ro'}
+    assert '/var/run/docker.sock' in kwargs['volumes']
+    helper.remove.assert_called_once_with(force=True)
+
+
+def test_a_failing_helper_reports_compose_output_and_is_still_removed(env):
+    helper = _helper_container(code=1, output=b'service "web" refers to undefined volume')
+    with StackManager() as m:
+        m.create_stack('media', YAML)
+        host, which = _in_container(env, helper)
+        with host, which, pytest.raises(StackDeploymentError, match='undefined volume'):
+            m.deploy_stack('media')
+    helper.remove.assert_called_once_with(force=True)
+
+
+def test_a_helper_that_takes_too_long_is_killed_and_removed(env):
+    helper = _helper_container()
+    helper.wait.side_effect = Exception('Read timed out')
+    with StackManager() as m:
+        m.create_stack('media', YAML)
+        host, which = _in_container(env, helper)
+        with host, which, pytest.raises(StackDeploymentError, match='took longer'):
+            m.deploy_stack('media')
+    helper.kill.assert_called_once()
+    helper.remove.assert_called_once_with(force=True)
 
 
 def test_status_and_details_come_from_the_live_containers(env):
@@ -333,6 +381,44 @@ def test_stacks_are_found_from_their_files_even_with_an_empty_database(env, db):
     assert db.query(Annotation).filter_by(kind='container', name='media-web-1', key='managed', value='true').count() == 1
 
 
+ENV_FILE_YAML = "services:\n  web:\n    image: nginx\n    env_file: stack.env\n"
+
+
+def test_a_portainer_style_env_file_is_written_from_the_env_box(env):
+    with StackManager() as m:
+        result = m.create_stack('portainer-app', ENV_FILE_YAML, env_text='TOKEN=abc\nMODE=prod')
+    assert (env.dir / 'portainer-app' / 'stack.env').read_text() == 'TOKEN=abc\nMODE=prod\n'
+    assert any('stack.env' in w for w in result['warnings'])
+
+
+def test_an_env_file_without_env_text_is_refused_and_leaves_nothing_behind(env):
+    with StackManager() as m, pytest.raises(ValidationError, match='stack.env'):
+        m.create_stack('portainer-app', ENV_FILE_YAML)
+    assert not (env.dir / 'portainer-app').exists()
+
+
+def test_optional_absolute_and_outside_env_files_are_left_to_compose(env):
+    yaml_text = ("services:\n  web:\n    image: nginx\n    env_file:\n"
+                 "      - path: optional.env\n        required: false\n      - /etc/app.env\n      - ../elsewhere.env\n")
+    with StackManager() as m:
+        m.create_stack('plain', yaml_text)
+    assert not (env.dir / 'plain' / 'optional.env').exists()
+
+
+def test_missing_secret_files_are_listed_and_a_prepared_folder_is_kept(env):
+    yaml_text = "services:\n  web:\n    image: nginx\n    secrets: [pw]\nsecrets:\n  pw:\n    file: ./pw.txt\n"
+    folder = env.dir / 'withsecret'
+    folder.mkdir()
+    (folder / 'notes.txt').write_text('mine')
+    with StackManager() as m:
+        with pytest.raises(ValidationError, match='pw.txt'):
+            m.create_stack('withsecret', yaml_text)
+        assert (folder / 'notes.txt').read_text() == 'mine' and not (folder / 'docker-compose.yml').exists()
+        (folder / 'pw.txt').write_text('s3cret')  # the user copied it in, as the message asked
+        assert m.create_stack('withsecret', yaml_text)['stack']['name'] == 'withsecret'
+    assert (folder / 'pw.txt').read_text() == 's3cret'
+
+
 def _legacy_container():
     c = MagicMock()
     c.name = 'legacy-web-1'
@@ -368,6 +454,20 @@ def test_an_external_project_can_be_drafted_from_its_containers(env):
     assert data['volumes'] == {'legacy_data': {'external': True, 'name': 'legacy_data'}}
     assert data['networks'] == {'proxy': {'external': True, 'name': 'proxy'}}
     assert draft['original_file'] == '/data/compose/3/docker-compose.yml' and draft['warnings']
+
+
+def test_a_draft_keeps_unicode_readable_escapes_dollars_and_leaves_image_labels_out(env):
+    c = _legacy_container()
+    c.attrs['Config']['Env'] += ['NAME="Boîte à musique"', 'PASS=pa$word']
+    c.attrs['Config']['Labels']['org.opencontainers.image.version'] = '1.3.5'  # image already gone: not filtered upstream
+    c.labels = dict(c.attrs['Config']['Labels'])
+    env.client.containers.list.return_value = [c]
+    with StackManager() as m:
+        text = m.draft_from_project('legacy')['compose_yaml']
+    assert 'Boîte à musique' in text and '\\x' not in text
+    import yaml
+    web = yaml.safe_load(text)['services']['web']
+    assert 'PASS=pa$$word' in web['environment'] and 'org.opencontainers.image.version' not in web['labels']
 
 
 def test_the_draft_is_a_valid_stack_that_adopts_by_name(env):

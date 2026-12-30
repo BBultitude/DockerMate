@@ -151,6 +151,9 @@
                             <span class="text-slate-500">Containers:</span>
                             <span x-text="volume.containers_using"></span>
                         </div>
+                        <div x-show="volume.compose_project" class="text-amber-300 text-xs">
+                            Part of compose project <span class="font-mono" x-text="volume.compose_project"></span><span x-show="volume.containers_using === 0"> (not running, so it shows as unused; the data is still kept for it)</span>
+                        </div>
                         <div x-show="volume.container_names && volume.container_names.length > 0">
                             <span class="text-slate-500">Used by:</span>
                             <div class="mt-1 flex flex-wrap gap-1">
@@ -351,6 +354,10 @@
                             UNUSED
                         </span>
                     </div>
+                    <p x-show="detailsModal.volume?.compose_project" class="mt-2 text-amber-300 text-xs">
+                        Part of compose project <span class="font-mono" x-text="detailsModal.volume?.compose_project"></span>.
+                        <span x-show="detailsModal.volume?.containers_using === 0">No container is using it now (the project is stopped or removed), but its data is kept for the next deploy. Prune never removes it.</span>
+                    </p>
                 </div>
 
                 <!-- Container Mounts -->
@@ -445,14 +452,14 @@
 
             <p class="text-slate-300 mb-4">
                 This deletes unused volumes that DockerMate manages (not mounted by any container).
-                Volumes it does not manage are never touched. This action cannot be undone.
+                Volumes it does not manage, and volumes that belong to a compose project, are never touched. This action cannot be undone.
             </p>
 
             <div class="mb-4 p-3 bg-amber-900/20 border border-amber-700 rounded">
                 <p class="text-amber-300 text-sm">
                     ⚠️ <span x-text="prunableVolumes.length"></span> unused managed volume(s) will be deleted.
                     <span x-show="unusedCount > prunableVolumes.length">
-                        <span x-text="unusedCount - prunableVolumes.length"></span> unused volume(s) not managed by DockerMate will be left alone.
+                        <span x-text="unusedCount - prunableVolumes.length"></span> unused volume(s) (not managed, or part of a compose project) will be left alone.
                     </span>
                 </p>
             </div>
@@ -865,9 +872,9 @@ function volumesComponent() {
             return this.volumes.filter(v => v.containers_using === 0).length;
         },
 
-        // What prune would actually remove: unused volumes that DockerMate manages
+        // What prune would actually remove: unused, managed volumes that no compose project owns
         get prunableVolumes() {
-            return this.volumes.filter(v => v.managed && v.containers_using === 0);
+            return this.volumes.filter(v => v.managed && v.containers_using === 0 && !v.compose_project);
         },
 
         get totalSize() {

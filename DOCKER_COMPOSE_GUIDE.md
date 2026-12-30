@@ -147,7 +147,7 @@ The Details dialog shows these commands, and DockerMate runs the same ones (`bac
 | Logs | `docker compose -p <name> -f <file> logs --tail 100` |
 | Delete | `docker compose -p <name> -f <file> down` (`-v` only if you ticked "remove volumes") |
 
-Because DockerMate runs compose inside its own container, it adds `--project-directory <host path>` and `--env-file` so relative paths in your file (`./data:/data`) resolve on the **host**. Delete removes only `docker-compose.yml`, `.env` and the temporary candidate file. Any data a compose file bind-mounts inside the stack folder stays, and so does the folder.
+Because DockerMate runs in a container itself, it runs compose in a short-lived helper container (a copy of its own image, removed afterwards) that sees the stacks folder at its real host path. That way `./data:/data`, `env_file:`, `secrets:` and `configs:` resolve exactly as they would on the host. You may see a `com.dockermate.helper` container for a few seconds during an action. Delete removes only `docker-compose.yml`, `.env` and the temporary candidate file. Any data a compose file bind-mounts inside the stack folder stays, and so does the folder.
 
 ### Surviving rebuilds, upgrades and database loss
 
@@ -178,6 +178,8 @@ Deploying under the same project name makes compose adopt the existing container
 It is listed under **Not managed by DockerMate**. **Adopt** rebuilds a draft compose file from the live containers (image, ports, mounts, environment, labels, restart policy, command, user, privileged, capabilities, CPU and memory limits, networks). Review it, then save and deploy.
 
 The draft is lossy: healthchecks, `depends_on`, devices, logging and similar settings are not rebuilt, so the first deploy may recreate containers. Named volumes are marked `external` so compose never prefixes, copies or removes them. If the old tool still has the original file (the Adopt dialog shows `com.docker.compose.project.config_files`), use that instead.
+
+**Files next to the compose file.** If the file says `env_file: stack.env` (Portainer's convention), paste that file's contents into the **.env / stack.env** box and DockerMate saves them both as `.env` and as `stack.env`. Files that DockerMate cannot upload (`secrets:` or `configs:` with `file: ./x`) must be copied into `stacks/<name>/` first: create the folder, copy the files in, then import again (a folder without a `docker-compose.yml` is fine).
 
 **The report** after a save lists what will differ. Read it before deploying:
 
