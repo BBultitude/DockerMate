@@ -89,6 +89,7 @@ class PasswordManager:
     # Bcrypt work factor - balance between security and speed
     # 12 = ~250ms on modern hardware, ~1s on Raspberry Pi
     BCRYPT_ROUNDS = 12
+    BCRYPT_MAX_BYTES = 72  # bcrypt ignores the rest; bcrypt 5 raises instead, so cut it here
     
     # Minimum password length
     MIN_PASSWORD_LENGTH = 12
@@ -134,7 +135,7 @@ class PasswordManager:
             raise ValueError("Password cannot be empty")
         
         # Convert to bytes
-        password_bytes = password.encode('utf-8')
+        password_bytes = password.encode('utf-8')[:PasswordManager.BCRYPT_MAX_BYTES]
         
         # Generate salt and hash
         salt = bcrypt.gensalt(rounds=PasswordManager.BCRYPT_ROUNDS)
@@ -180,7 +181,7 @@ class PasswordManager:
         
         try:
             # Convert to bytes
-            password_bytes = password.encode('utf-8')
+            password_bytes = password.encode('utf-8')[:PasswordManager.BCRYPT_MAX_BYTES]
             hash_bytes = password_hash.encode('utf-8')
             
             # Verify (constant time comparison)

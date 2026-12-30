@@ -216,3 +216,7 @@ cookies.txt
 *~
 # Playwright MCP browser-tool output (snapshots, console logs)
 .playwright-mcp/
+
+# Local agent / analysis state
+.remember/
+.sonar-cache/

@@ -1,62 +1,58 @@
 # DockerMate 🐋
 
-**Docker Management for Home Labs & Self-Hosters**
+**A home lab Docker manager that teaches you the CLI**
 
-A lightweight, intelligent Docker management tool designed specifically for home lab environments, Raspberry Pi deployments, and self-hosters who want full control without complexity.
+A lightweight Portainer replacement for home labs, Raspberry Pi deployments and self-hosters. Every action shows the `docker` command it runs, and management stays simple.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.15](https://img.shields.io/badge/python-3.15-blue.svg)](https://www.python.org/downloads/)
 [![Docker](https://img.shields.io/badge/docker-20.10+-blue.svg)](https://www.docker.com/)
-[![Version](https://img.shields.io/badge/version-1.0.0--RC2-green.svg)](PROJECT_STATUS.md)
+[![Version](https://img.shields.io/badge/version-1.0.0--RC3-green.svg)](PROJECT_STATUS.md)
 
 ---
 
 ## 🎯 Project Overview
 
-DockerMate is a **home lab focused** Docker management tool designed for:
-- 🏠 Single-user home lab environments (5-100 containers)
-- 🔧 Self-hosters running personal services (media servers, home automation, development)
-- 📚 Learning developers who want to understand Docker CLI commands
-- 🥧 Resource-constrained hardware (Raspberry Pi 3+ to home servers)
-- 🌐 **Offline deployments** (all dependencies bundled, no external CDN calls)
+DockerMate is built for:
+- 🏠 Single-user home labs (5-100 containers)
+- 🔧 Self-hosters running personal services (media, home automation, development)
+- 📚 People who want to learn Docker CLI commands while using a GUI
+- 🥧 Small hardware (Raspberry Pi 3+ to home servers)
+- 🌐 Offline networks (all JavaScript and CSS are bundled, no CDN calls)
 
-**Explicitly NOT for:**
-- ❌ Enterprise deployments with compliance requirements
-- ❌ Multi-user/multi-tenant scenarios
-- ❌ Cloud-based services requiring external dependencies
-- ❌ Large-scale operations (multiple hosts, orchestration)
+**Not for:**
+- ❌ Enterprise or compliance-driven deployments
+- ❌ Multi-user or multi-tenant use
+- ❌ Public internet exposure
+- ❌ Multiple hosts or orchestration
 
 ---
 
 ## ✨ Key Features
 
-### Core Management
-- **🐳 Container Lifecycle**: Create, start, stop, restart, delete, import external containers
-- **📦 Image Management**: Pull, tag, delete, with automatic update detection via Docker Hub
-- **🌐 Network IPAM**: Hardware-aware IP management, subnet recommendations, topology visualization
-- **💾 Volume Management**: CRUD operations, prune unused, adoption of external volumes
-- **📚 Stack Deployment**: Full docker-compose support with YAML editor and validation
-- **🏥 Health Monitoring**: 6-domain health checks (Docker, Database, Containers, Images, Networks, Volumes)
+### The CLI is the spine
+- **Every action shows its command**: a command strip lists the last 20 commands with Copy, and three modes: short, full (one flag per line) and script (`#!/bin/bash`, `set -e`).
+- **Shown is what runs**: stack commands come from the same function the stack manager executes.
+- **Destructive actions** show their commands in a confirm dialog first.
 
-### Intelligent Features
-- **🔄 Auto Update Detection**: Real digest-based checking against Docker Hub registry
-- **↩️ Update & Rollback**: One-click updates with complete rollback capability and history
-- **🏷️ Retag & Redeploy**: Change container image versions without full reconfiguration
-- **🔁 Docker Run → Compose**: Convert docker run commands to docker-compose YAML
-- **📋 Import Unmanaged**: Adopt external containers/networks/volumes into management
+### Docker is the source of truth
+- Containers, images, networks, volumes and stacks are read live from Docker. Nothing is mirrored into a database that can drift.
+- SQLite holds only your login, sessions, notes (environment tag, adopted flag), IP reservations, update history and health history.
+- "Managed" means created by DockerMate (a label that survives deleting the database) or adopted by you.
 
-### User Experience
-- **📚 Educational CLI Display**: See Docker CLI equivalent for every action (learning mode)
-- **🎨 Real-Time Dashboard**: Live stats with differential updates (no flashing)
-- **🧭 Environment Tags**: Organize by DEV/STG/PROD or create custom tags
-- **✅ YAML Validation**: Client-side validation with js-yaml (catches structure errors)
-- **🔧 Hardware-Aware**: Auto-adjusts features based on Raspberry Pi to Enterprise hardware
+### Management
+- **🐳 Containers**: create, start, stop, restart, delete, update, retag, rollback, reconfigure, import external containers. Containers tagged `prod` are protected: you must type the name to change them.
+- **📦 Images**: pull, tag, delete, update detection by registry digest (checked every 6 hours).
+- **🌐 Networks**: create, connect with a fixed IP, named IP reservations with next-free-IP, adopt, topology view.
+- **💾 Volumes**: sizes, prune (managed only), backup and restore to `exports/`.
+- **📚 Stacks**: real `docker compose`. A stack is a folder with `docker-compose.yml` (+ `.env`). Import from Portainer or an old host, or adopt a running project.
+- **🏥 Health**: health page and dashboard card for Docker, the database, containers, images, networks, volumes and DockerMate itself, with CPU, memory and disk history.
+- **🔁 Converter**: turn a `docker run` command into compose YAML.
 
-### Deployment & Security
-- **🌐 Offline Ready**: All JavaScript/CSS libraries vendored locally (~683KB total)
-- **🔒 Production Security**: HTTPS, CSRF protection, rate limiting, secure sessions
-- **🔐 Password Management**: Smart validation + CLI reset tool
-- **🚀 Zero External Dependencies**: Runs completely offline after initial Docker pull
+### Deployment and security
+- Always HTTPS (self-signed certificate), CSRF protection, rate limiting, login on every route.
+- Offline ready: all assets are vendored.
+- Python 3.15 image for amd64 and arm64, published to GitHub Container Registry.
 
 ---
 
@@ -64,409 +60,256 @@ DockerMate is a **home lab focused** Docker management tool designed for:
 
 ### Prerequisites
 
-- **Docker 20.10+** (tested on 24.x)
-- **Docker Compose 2.0+** (optional, for deployment)
-- **Python 3.11+** (for local development only)
-- **Any of:** Raspberry Pi 3/4/5, x86_64/ARM64 Linux, Windows (WSL2), macOS
+- **Docker 20.10+**
+- **Docker Compose v2** (for the compose install)
+- **Python 3.15** (only for local development)
+- Linux on amd64, arm64 or armv7 (Raspberry Pi 3/4/5 included), or WSL2/macOS with Docker
 
 ### Installation
 
-#### Option 1: Docker Compose (Recommended)
+#### Option 1: Docker Compose (recommended)
 
 ```bash
-# Clone the repository
 git clone https://github.com/BBultitude/DockerMate.git
 cd DockerMate
 
 # The container needs your host's docker group to open the Docker socket
 export DOCKER_GID=$(getent group docker | cut -d: -f3)
 
-# Build and start DockerMate (HTTPS, self-signed certificate)
+# Build and start (HTTPS, self-signed certificate)
 docker compose up -d --build
 
-# Access at https://localhost:5000 and create the admin account on the setup page
-# (Accept self-signed certificate warning on first visit)
+# Open https://localhost:5000, accept the certificate warning once,
+# and create the admin account on the setup page.
 
-# View logs
-docker compose logs -f
-
-# Stop
-docker compose down
-
-# (docker-compose.dev.yml is the live-reload development setup, not for normal use)
+docker compose logs -f     # logs
+docker compose down        # stop
 ```
 
-#### Option 2: Docker Run (Production)
+`docker-compose.dev.yml` is the live-reload development setup, not for normal use. See the [compose guide](DOCKER_COMPOSE_GUIDE.md).
+
+#### Option 2: Pre-built image from GitHub Container Registry
 
 ```bash
+mkdir -p dockermate/{data,stacks,exports} && cd dockermate
+sudo chown 1000:1000 data stacks exports   # the container runs as uid 1000
+
 docker run -d \
   --name dockermate \
   --restart unless-stopped \
   --group-add $(getent group docker | cut -d: -f3) \
   -p 5000:5000 \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -v dockermate_data:/app/data \
-  dockermate/dockermate:latest
-
-# Access at https://your-server-ip:5000
+  -v "$PWD/data":/app/data \
+  -v "$PWD/stacks":/app/stacks \
+  -v "$PWD/exports":/app/exports \
+  ghcr.io/bbultitude/dockermate:edge
 ```
 
-#### Option 3: Local Development
+Tags: `:edge` follows `master`; `:1.0.0-RC3` (and later `:X.Y.Z`) are releases; `:latest` is the newest stable release. Use bind mounts for `stacks/` and `exports/` so DockerMate can resolve their host paths.
+
+If the package is private you will need `docker login ghcr.io` first.
+
+#### Option 3: Local development
 
 ```bash
-# Clone and enter directory
 git clone https://github.com/BBultitude/DockerMate.git
 cd DockerMate
 
-# Create virtual environment
-python3.11 -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
+python3.15 -m venv venv
+source venv/bin/activate
 
-# Install dependencies
-pip install -r requirements.txt
+pip install -r requirements-dev.txt   # runtime + pytest, pytest-cov, pip-audit
 
-# Run database migrations
 alembic upgrade head
-
-# Start the application
-python3 app.py
-
-# Access at https://localhost:5000
+python3 app.py                        # https://localhost:5000
 ```
 
-### First-Time Setup
+Run the tests with `make test` (or `python -m pytest tests`).
 
-1. **Navigate to** `https://localhost:5000` (accept certificate warning)
-2. **Create admin account** (see password requirements below)
-3. **Start managing** your Docker environment!
+### First-time setup
+
+1. Open `https://localhost:5000` and accept the certificate warning.
+2. Create the admin account.
+3. Start managing your Docker environment.
+
+To put your host's LAN address into the certificate, set `DOCKERMATE_HOST_IP` (see the compose file).
 
 ---
 
-## 🔐 Security & Passwords
+## 🔄 Moving from Portainer or another host
 
-### Password Requirements
+Stacks are plain compose files in `stacks/<name>/`, so they survive rebuilds, upgrades and even deleting the database. To bring existing stacks in:
 
-DockerMate enforces modern password security (NIST 2024 guidelines):
+1. **You have the compose file.** On the Stacks page choose **Create / Import Stack**. Use the **same name as the existing project**, load or paste the file, add its `.env` if it has one, and save. Review the report, then deploy. Compose adopts the existing containers and named volumes, and only recreates a container whose settings differ.
+2. **The project is running and you do not have the file.** It appears under **Not managed by DockerMate**. Click **Adopt** to get a draft rebuilt from the live containers, review it, and save. This is lossy (healthchecks, `depends_on`, devices and logging settings are not rebuilt), so the first deploy may recreate containers. Named volumes and bind-mounted data are kept.
 
-**Requirements:**
-- ✅ Minimum 12 characters (industry standard for 2025+)
-- ✅ Must include: uppercase, lowercase, and digit
-- ✅ No common weak patterns (`password`, `admin`, `qwerty`, etc.)
-- ✅ Patterns detected anywhere (e.g., `!!!password!!!` rejected)
+Before you deploy, read the report. It warns about:
+- Relative `./` bind mounts: these now resolve inside `stacks/<name>/`. Copy the data there or use an absolute path.
+- `build:` sections, whose files must be in the stack folder.
+- External networks or volumes that do not exist yet.
+- Variables the compose file uses that are not set.
+- A name that differs from the old project (it would create a second copy instead of adopting).
 
-**Good Examples:**
-```
-MyDockerLabPass2026        ← Readable and strong
-CorrectHorseBattery42      ← Passphrase style
-SecureHomeLab!2026         ← With special char
-DockerMatePassword2026     ← Clear and long
-```
+Back up `data/dockermate.db` and `stacks/` before a big move. Details: [DOCKER_COMPOSE_GUIDE.md](DOCKER_COMPOSE_GUIDE.md#stacks).
 
-**Will Be Rejected:**
-```
-password123     ← Common pattern
-admin2024       ← Predictable
-Welcome123!     ← Too common
-docker          ← Too short
-```
+---
 
-**Pro Tips:**
-- 📝 Use a password manager (Bitwarden, 1Password, KeePass)
-- 🔤 Passphrases are great: `correct-horse-battery-staple`
-- 📏 Length > Complexity: 16 simple chars beats 8 complex
-- 🔑 Make it unique for DockerMate
+## 🔐 Security and Passwords
 
-### Password Reset
+### Password requirements
 
-If you forget your password:
+- Minimum 12 characters
+- At least one uppercase letter, one lowercase letter and one digit
+- Common weak patterns (`password`, `admin`, `qwerty`, ...) are rejected anywhere in the password
+
+Good: `CorrectHorseBattery42`, `SecureHomeLab!2026`. Rejected: `password123`, `admin2024`, `docker`.
+
+Use a password manager. Length beats complexity.
+
+### Password reset
 
 ```bash
-# Method 1: Using manage.py (Docker)
-docker exec -it dockermate-dev python manage.py reset-password --temp
+# Docker
+docker exec -it dockermate python manage.py reset-password --temp
 
-# Method 2: Using manage.py (Local)
+# Local
 python manage.py reset-password --temp
-
-# Output:
-# ✅ Password reset successful!
-# Temporary password: CorrectHorseBattery42
-# User must change password on next login
-
-# Then login with temp password and set a new one
 ```
 
-### Security Model
+This prints a temporary password, signs out every session, and forces a change at the next login.
 
-**Perimeter Security Design (Home Lab Optimized):**
+### Notes backup
 
-✅ **What's Protected:**
-- HTTPS/TLS 1.2+ encryption on all traffic
-- Every page and every `/api/*` route requires a login (only `/api/auth/*` and `/api/health` are open)
-- CSRF tokens on all mutation operations (21 endpoints)
-- Rate limiting: Login (5/15min), Mutations (30/min)
-- Secure session cookies (httpOnly, Secure, SameSite=Strict)
-- Bcrypt password hashing (work factor 12)
+Notes you added after creating things (environment tag, adopted flag, stack description) live in the database. Export and restore them with:
 
-⚠️ **Design Trade-offs:**
-- The Docker socket gives DockerMate root-equivalent power over the host (`:ro` on the socket does not limit this)
-- Single-user assumption (no RBAC or multi-tenancy)
-- Network perimeter is primary defense layer
+```bash
+docker exec dockermate python manage.py export-notes /app/exports/notes.json   # saved in ./exports
+docker exec dockermate python manage.py import-notes /app/exports/notes.json
+```
 
-**Critical Requirements:**
-- 🚫 **NEVER expose to public internet** (no port forwarding!)
-- ✅ **REQUIRED**: Deploy on isolated VLAN with firewall rules
-- ✅ **REQUIRED**: Use VPN (WireGuard/OpenVPN) for remote access
-- ✅ Keep on trusted home network only
+### Security model
 
-**This Design is NOT Suitable For:**
-- ❌ Multi-user environments
-- ❌ Untrusted network deployments
-- ❌ Public-facing access
-- ❌ Enterprise/compliance-driven systems
+**Protected**
+- HTTPS only (self-signed certificate, valid 825 days, regenerated before it expires or when the host IPs change)
+- Every page and every API route needs a login. Only `/api/auth/*` and `/api/health` are open.
+- CSRF token on every mutating request
+- Rate limits: login 5 failures per 15 minutes, mutations 30 per minute, deploy 10 per minute
+- Secure session cookies (HttpOnly, Secure, SameSite=Strict) and bcrypt password hashing
+- `prod` containers need a typed confirmation before any change
 
-For enterprise security, use **Portainer Business Edition** or fork DockerMate to add API-level authentication.
+**Trade-offs**
+- Mounting `/var/run/docker.sock` gives DockerMate root-equivalent control of the host. `:ro` on the socket does not limit what the Docker API allows.
+- Single user; no roles.
+- The network perimeter is still your main defence.
+
+**Requirements**
+- 🚫 Never expose DockerMate to the public internet.
+- ✅ Run it on a trusted network or VLAN, and use a VPN for remote access.
+
+For enterprise needs use **Portainer Business Edition** or fork DockerMate.
 
 ---
 
 ## 📖 Documentation
 
-- **[PROJECT_STATUS.md](PROJECT_STATUS.md)** - Current development status and sprint completion
-- **[DESIGN-v2.md](DESIGN-v2.md)** - Complete technical design specification
-- **[INSTRUCTIONS.md](INSTRUCTIONS.md)** - AI agent workflow and development guidelines
-- **[DOCKER_COMPOSE_GUIDE.md](DOCKER_COMPOSE_GUIDE.md)** - Docker Compose syntax reference
-- **[docs/STORAGE_CONFIGURATION.md](docs/STORAGE_CONFIGURATION.md)** - Customizing data storage paths
-- **[CONTRIBUTING.md](CONTRIBUTING.md)** - How to contribute to the project
-- **[ISSUES.md](ISSUES.md)** - Issue tracking and known bugs
+- **[DESIGN-v3.md](DESIGN-v3.md)**: active design (DESIGN-v1.md and DESIGN-v2.md are history)
+- **[PROJECT_STATUS.md](PROJECT_STATUS.md)**: current status and verification
+- **[DOCKER_COMPOSE_GUIDE.md](DOCKER_COMPOSE_GUIDE.md)**: running, developing and stacks with compose
+- **[docs/STORAGE_CONFIGURATION.md](docs/STORAGE_CONFIGURATION.md)**: data paths and environment variables
+- **[CONTRIBUTING.md](CONTRIBUTING.md)**: how to contribute
+- **[ISSUES.md](ISSUES.md)**: open defects
+- **[Improvements.md](Improvements.md)**: backlog
 
 ---
 
 ## 🏗️ Project Status
 
-**Current Version:** v1.0.0-RC2 (Release Candidate 2)
-**Last Updated:** February 6, 2026
-**Overall Completion:** ~85%
+**Version:** v1.0.0-RC3 (Release Candidate 3)
+**Last updated:** December 30, 2026
 
-### Completed Sprints ✅
+The v3 rewrite is complete: CLI spine, Docker as the source of truth, real compose stacks, stack import and adopt, Python 3.15 with current dependencies, and a GitHub-to-GHCR image pipeline. 415 tests pass, `pip-audit` is clean, and the image passes the Trivy gate.
 
-- ✅ **Sprint 1**: Foundation & Auth (authentication, SSL, setup wizard)
-- ✅ **Sprint 2**: Container Management (full CRUD, hardware profiles)
-- ✅ **Sprint 3**: Image Management & Updates (pull, tag, update detection, rollback)
-- ✅ **Sprint 4**: Network Management (IPAM, topology, IP reservations)
-- ✅ **Sprint 5**: Volumes, Stacks & Health (volume CRUD, docker-compose, health monitoring)
-- ✅ **v1.0 Polish Sprint**: UI improvements, YAML validation, offline support
-
-### What Works Right Now ✅
-
-**Container Management:**
-- ✅ Create with full configuration (ports, volumes, env vars, networks, restart policies)
-- ✅ Start, stop, restart, delete operations
-- ✅ Update containers to latest image versions
-- ✅ Rollback to previous versions with history tracking
-- ✅ Import external containers into management
-- ✅ Retag containers (change image version without reconfiguration)
-- ✅ Real-time status updates with differential rendering (no flashing)
-
-**Image Management:**
-- ✅ Pull images from Docker Hub
-- ✅ Tag and retag images
-- ✅ Delete unused images
-- ✅ Automatic update detection (digest-based via Docker Hub v2 API)
-- ✅ Update indicators on dashboard and containers page
-- ✅ Background scheduler (checks every 6 hours)
-
-**Network Management:**
-- ✅ Create custom bridge networks
-- ✅ Hardware-aware subnet recommendations
-- ✅ IP address management and reservations
-- ✅ Network topology visualization
-- ✅ Auto-generated documentation
-- ✅ Adopt/release external networks
-
-**Volume Management:**
-- ✅ Create and delete volumes
-- ✅ Usage tracking (containers using each volume)
-- ✅ Prune unused volumes
-- ✅ Adopt/release external volumes
-
-**Stack Deployment:**
-- ✅ Deploy docker-compose stacks
-- ✅ YAML editor with syntax highlighting
-- ✅ Real-time YAML validation (js-yaml parser)
-- ✅ Deploy, start, stop, delete stacks
-- ✅ View stack logs
-- ✅ Auto-import stack resources to database
-- ✅ Docker run → Compose converter
-
-**Health & Monitoring:**
-- ✅ 6-domain health checks (Docker, Database, Containers, Images, Networks, Volumes)
-- ✅ Real-time dashboard with auto-refresh
-- ✅ Health detail page with actionable warnings
-- ✅ Container health polling with exponential backoff
-
-**Security & Production:**
-- ✅ HTTPS with self-signed certificates
-- ✅ CSRF protection on all mutations
-- ✅ Rate limiting (login 5/15min, mutations 30/min)
-- ✅ Password reset CLI tool
-- ✅ Session management with secure cookies
-- ✅ **Offline deployment support** (all dependencies vendored)
-
-### Next Up ⏳
-
-- ⏳ **Sprint 6**: Export & CLI (JSON/Compose/CLI export, bulk operations)
-- ⏳ **Sprint 7**: Polish & Testing (mobile responsive, 90%+ test coverage, full documentation)
-
-See **[PROJECT_STATUS.md](PROJECT_STATUS.md)** for detailed sprint breakdown.
+What is left before 1.0.0: run the image workflow on GitHub, tag the first release, run it on a Raspberry Pi for a week, and fix the two Medium items in [ISSUES.md](ISSUES.md). See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 ---
 
 ## 🗺️ Roadmap
 
-### v1.0.0 Release (Pending Sprint 6-7)
-- ⏳ Multi-format export system (JSON, docker-compose, docker CLI)
-- ⏳ Bulk export by environment
-- ⏳ CLI command generation (learning mode)
-- ⏳ Mobile-responsive UI
-- ⏳ 90%+ test coverage
-- ⏳ Complete user documentation
+See [Improvements.md](Improvements.md) for the full backlog. The near-term items are:
 
-### v1.1.0 - First Enhancement (Q2 2026)
-- 📊 Advanced health metrics and trends
-- 📦 Additional export formats
-- 📋 Stack templates library (common services)
-- 🎨 UI refinements and themes
-
-### v2.0.0 - Advanced Features (Future)
-- 🔐 Optional 2FA (TOTP)
-- 🪝 Webhook notifications
-- ⏰ Advanced scheduling
-- 🧩 Plugin system (maybe)
+- 🏷️ First release `v1.0.0-RC3`, then 1.0.0
+- ♿ Shared modal component (dialog semantics, Escape, focus)
+- 🥧 Slower healthcheck defaults for Raspberry Pi with USB storage
+- 📥 Import stacks straight from a Portainer data folder
+- 🧾 Audit log, and an optional Docker socket proxy
+- 🎨 Built Tailwind stylesheet (removes the in-browser compile)
 
 ---
 
 ## 🌟 Why DockerMate?
 
 ### vs Portainer
-- ✅ Simpler, focused on home lab use case
-- ✅ Offline-ready (no CDN dependencies)
-- ✅ Educational CLI display for learning
-- ✅ Hardware-aware recommendations
-- ❌ No enterprise features (by design)
-- ❌ No agent-based multi-host (yet)
+- ✅ Simpler and focused on the home lab
+- ✅ Shows the CLI command for every action
+- ✅ Offline ready, no CDN calls
+- ✅ Stacks are plain compose files on disk
+- ❌ No enterprise features or multi-host (by design)
 
 ### vs Dockge
-- ✅ More than just stacks (full container management)
-- ✅ Network IPAM and topology
-- ✅ Update detection and rollback
-- ✅ Health monitoring
-- ❌ Less stack-focused simplicity
+- ✅ Full container, image, network and volume management, not just stacks
+- ✅ IP management, update detection and rollback, health page
+- ❌ Less stack-focused
 
-### vs Docker CLI
-- ✅ Visual interface for quick operations
-- ✅ Shows equivalent CLI commands (educational)
+### vs the Docker CLI
+- ✅ Visual interface for quick operations that still shows the commands
 - ✅ Update detection and one-click updates
-- ✅ Network topology and IP management
-- ❌ Not as powerful for scripting
-
-**DockerMate is for you if:**
-- 🏠 You run a home lab with 5-50 containers
-- 📚 You want to learn Docker while using a GUI
-- 🥧 You deploy on Raspberry Pi or low-power hardware
-- 🌐 You need offline support (no internet on deployment network)
-- 🔒 You trust your home network security
+- ❌ Not a scripting tool (use the script mode to copy what it does)
 
 ---
 
 ## 🤝 Contributing
 
-We welcome contributions! See **[CONTRIBUTING.md](CONTRIBUTING.md)** for guidelines.
+See **[CONTRIBUTING.md](CONTRIBUTING.md)**.
 
-**Good Contributions:**
-- 🐛 Bug fixes and error handling improvements
-- ⚡ Performance optimizations (especially for Raspberry Pi)
-- 📚 Documentation improvements
-- 🏠 Home lab-specific features
-- ✅ Test coverage improvements
-- 🎨 UI/UX enhancements
-
-**Not Accepted:**
-- ❌ Enterprise features (LDAP, SAML, RBAC, multi-user)
-- ❌ Complex dependencies that break offline support
-- ❌ Features that don't work on Raspberry Pi
-- ❌ Cloud-specific integrations
+**Good contributions:** bug fixes, Raspberry Pi performance, documentation, home lab features, tests for risky code, UI and accessibility.
+**Not accepted:** enterprise features (LDAP, SAML, RBAC, multi-user), dependencies that break offline use, features that do not work on a Raspberry Pi, cloud-specific integrations.
 
 ---
 
 ## 🐛 Reporting Issues
 
-**Found a bug?**
-Open an issue at: [GitHub Issues](https://github.com/BBultitude/DockerMate/issues)
-
-**Security vulnerability?**
-Email: [GitHub Issues](https://github.com/BBultitude/DockerMate/issues)
-
-**Have a question?**
-Check [GitHub Discussions](https://github.com/BBultitude/DockerMate/discussions)
+- **Bug or idea:** [GitHub Issues](https://github.com/BBultitude/DockerMate/issues)
+- **Security problem:** please do not post details in a public issue. Open an issue asking for a private contact, or use GitHub's private vulnerability reporting on the repository if it is enabled.
+- **Question:** [GitHub Discussions](https://github.com/BBultitude/DockerMate/discussions)
 
 ---
 
 ## 📝 License
 
-This project is licensed under the **MIT License** - see [LICENSE](LICENSE) file.
-
-**In Summary:**
-- ✅ Commercial use allowed
-- ✅ Modification allowed
-- ✅ Distribution allowed
-- ✅ Private use allowed
-- ⚠️ No liability or warranty
-- ⚠️ License and copyright notice required
+MIT. See [LICENSE](LICENSE). Commercial use, modification, distribution and private use are allowed; there is no warranty, and the licence and copyright notice must stay.
 
 ---
 
 ## 🙏 Acknowledgments
 
-**Inspiration:**
-- [Portainer](https://www.portainer.io/) - For proving Docker GUIs are valuable
-- [Dockge](https://github.com/louislam/dockge) - For stack-focused simplicity
-- [Home Assistant](https://www.home-assistant.io/) - For hardware-aware design philosophy
-- [Pi-hole](https://pi-hole.net/) - For excellent home lab UX patterns
+**Inspiration:** [Portainer](https://www.portainer.io/), [Dockge](https://github.com/louislam/dockge), [Home Assistant](https://www.home-assistant.io/), [Pi-hole](https://pi-hole.net/)
 
-**Technologies:**
-- [Docker](https://www.docker.com/) & [Docker SDK for Python](https://docker-py.readthedocs.io/)
-- [Flask](https://flask.palletsprojects.com/) & [SQLAlchemy](https://www.sqlalchemy.org/)
-- [Alpine.js](https://alpinejs.dev/) & [Tailwind CSS](https://tailwindcss.com/)
-- [Chart.js](https://www.chartjs.org/) - Dashboard graphs
-- [js-yaml](https://github.com/nodeca/js-yaml) - YAML validation
+**Technologies:** [Docker](https://www.docker.com/) and the [Docker SDK for Python](https://docker-py.readthedocs.io/), [Flask](https://flask.palletsprojects.com/), [SQLAlchemy](https://www.sqlalchemy.org/), [gunicorn](https://gunicorn.org/), [Alpine.js](https://alpinejs.dev/), [Tailwind CSS](https://tailwindcss.com/), [Chart.js](https://www.chartjs.org/), [js-yaml](https://github.com/nodeca/js-yaml)
 
-**Community:**
-- The amazing [r/homelab](https://reddit.com/r/homelab) and [r/selfhosted](https://reddit.com/r/selfhosted) communities
-- All our contributors and issue reporters
-
----
-
-## 📧 Contact & Support
-
-- **📬 GitHub Issues**: [Report bugs or request features](https://github.com/BBultitude/DockerMate/issues)
-- **💬 GitHub Discussions**: [Ask questions or share ideas](https://github.com/BBultitude/DockerMate/discussions)
-- **📖 Documentation**: See [DESIGN-v2.md](DESIGN-v2.md) for technical details
-- **📊 Status**: See [PROJECT_STATUS.md](PROJECT_STATUS.md) for current progress
+**Community:** [r/homelab](https://reddit.com/r/homelab) and [r/selfhosted](https://reddit.com/r/selfhosted)
 
 ---
 
 ## 🏅 Project Stats
 
-- **Lines of Code**: ~15,000 (Python + JavaScript + HTML)
-- **Test Coverage**: ~39% of `backend/` (measured Dec 2026; `app.py` is not measured)
-- **Supported Platforms**: Raspberry Pi 3+ / x86_64 / ARM64
-- **Supported Architectures**: linux/amd64, linux/arm64, linux/arm/v7
-- **Docker Image Size**: ~250MB (Python + dependencies)
-- **Vendored Assets**: ~683KB (Alpine.js, Chart.js, Tailwind, js-yaml)
-- **Database**: SQLite (single-file, easy backups)
-- **Offline Support**: ✅ Yes (all CDN dependencies bundled)
+- **Tests:** 415 passing; 60% of `backend/` covered (`app.py` is not measured)
+- **Platforms:** linux/amd64, linux/arm64 (image); the compose binary also supports armv7
+- **Image size:** about 370 MB (amd64)
+- **Vendored assets:** about 700 KB (Alpine.js, Chart.js, Tailwind, js-yaml)
+- **Database:** SQLite (one file, easy to back up)
+- **Offline support:** yes
 
 ---
-
-**Made with ❤️ for home lab enthusiasts by the self-hosting community**
 
 *"Because your home lab deserves better than docker ps | grep"*

@@ -1,5 +1,6 @@
 # Git
 .git
+.github
 .gitignore
 .gitattributes
 
@@ -57,7 +58,6 @@ test_docker_compose.sh
 test_recreate.sh
 test-stack.yml
 pytest.ini
-requirements-dev.txt
 .pre-commit-config.yaml
 
 # Coverage & cache
@@ -70,3 +70,10 @@ htmlcov/
 Dockerfile*
 docker-compose*.yml
 .dockerignore
+
+# Local dev/runtime state
+.remember/
+.playwright-mcp/
+.sonar-cache/
+exports/*
+stacks/*

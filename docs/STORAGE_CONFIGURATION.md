@@ -12,8 +12,8 @@ By default, DockerMate stores all data in `/app/data`:
 ├── ssl/               # SSL certificates
 │   ├── cert.pem
 │   └── key.pem
-├── backups/           # Database backups
-└── setup_complete     # Setup marker file
+├── secret_key         # Flask secret key (generated once)
+└── backups/           # Database copies made before migrations
 ```
 
 ## Customizing Storage Paths
@@ -32,7 +32,7 @@ version: '3.8'
 
 services:
   dockermate:
-    image: dockermate:latest
+    image: ghcr.io/bbultitude/dockermate:edge
     volumes:
       # Custom data directory
       - /mnt/nas/dockermate:/app/data
@@ -56,7 +56,7 @@ docker run -d \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v /mnt/nas/dockermate:/app/data \
   -e DOCKERMATE_DATA_DIR=/app/data \
-  dockermate:latest
+  ghcr.io/bbultitude/dockermate:edge
 ```
 
 ## Advanced: Custom Paths for Each Component
@@ -89,7 +89,8 @@ Output example:
   "DATA_DIR": "/app/data",
   "SSL_DIR": "/app/data/ssl",
   "DATABASE_PATH": "/app/data/dockermate.db",
-  "SSL_MODE": "self-signed"
+  "SESSION_EXPIRY": "8h",
+  "REMEMBER_ME_EXPIRY": "7d"
 }
 ```
 
@@ -121,7 +122,7 @@ All subdirectories are created automatically on startup if they don't exist:
 
 - `${DATA_DIR}/ssl/` - SSL certificates
 - `${DATA_DIR}/backups/` - Database backups
-- `${DATA_DIR}/setup_complete` - Setup marker
+- `${DATA_DIR}/secret_key` - Flask secret key
 
 ## Security Considerations
 

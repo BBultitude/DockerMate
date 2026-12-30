@@ -27,8 +27,19 @@
             <h1 class="text-3xl font-bold text-slate-100">Docker Compose Stacks</h1>
             <button @click="showCreateModal()"
                     class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md transition font-medium">
-                📄 Create Stack
+                📄 Create / Import Stack
             </button>
+        </div>
+
+        <!-- Review after create/import: what will differ when this stack is deployed -->
+        <div x-show="report.show" x-cloak class="mb-6 p-4 bg-yellow-900/20 border border-yellow-700 rounded-lg" role="status">
+            <div class="flex justify-between items-start">
+                <p class="text-yellow-200 font-medium">Stack '<span x-text="report.name"></span>' saved. Review before you deploy it:</p>
+                <button @click="report.show = false" class="text-slate-400 hover:text-white text-sm" aria-label="Dismiss">✕</button>
+            </div>
+            <ul class="mt-2 space-y-1 text-sm text-yellow-100 list-disc list-inside">
+                <template x-for="(w, i) in report.warnings" :key="i"><li x-text="w"></li></template>
+            </ul>
         </div>
 
         <!-- Stats Row -->
@@ -133,6 +144,29 @@
                 </div>
             </template>
         </div>
+
+        <!-- Compose projects started outside DockerMate (Portainer, the command line, an old setup) -->
+        <section x-show="!loading && externalStacks.length > 0" class="mt-10">
+            <h2 class="text-xl font-semibold text-slate-100">Not managed by DockerMate</h2>
+            <p class="text-slate-400 text-sm mt-1 mb-4">Compose projects already running here. Adopt one to keep it as a DockerMate stack, so it survives rebuilds and migrations.</p>
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <template x-for="stack in externalStacks" :key="stack.id">
+                    <div class="bg-slate-800 rounded-lg p-4 border border-orange-700/60 flex items-center justify-between">
+                        <div>
+                            <div class="text-white font-semibold" x-text="stack.name"></div>
+                            <div class="text-slate-400 text-sm">
+                                <span x-text="stack.service_count"></span> containers,
+                                <span x-text="stack.running_services"></span> running
+                            </div>
+                        </div>
+                        <button @click="adoptStack(stack)"
+                                class="px-3 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded text-sm font-medium transition">
+                            Adopt
+                        </button>
+                    </div>
+                </template>
+            </div>
+        </section>
     </main>
 
     <!-- Create Stack Modal -->
@@ -140,7 +174,13 @@
          class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-40 p-4"
          @click.self="createModal.show = false">
         <div class="bg-slate-800 rounded-lg p-6 max-w-3xl w-full border border-slate-700 max-h-[90vh] overflow-y-auto">
-            <h3 class="text-xl font-bold text-white mb-4">Create New Stack</h3>
+            <h3 class="text-xl font-bold text-white mb-4">Create or Import Stack</h3>
+
+            <div x-show="createModal.notes.length" class="mb-4 p-3 bg-yellow-900/20 border border-yellow-700 rounded text-sm text-yellow-100">
+                <ul class="space-y-1 list-disc list-inside">
+                    <template x-for="(n, i) in createModal.notes" :key="i"><li x-text="n"></li></template>
+                </ul>
+            </div>
 
             <div class="space-y-4">
                 <!-- Stack Name -->
@@ -150,7 +190,7 @@
                            x-model="createModal.name"
                            placeholder="e.g., wordpress-blog, monitoring-stack"
                            class="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded text-white placeholder-slate-500 focus:outline-none focus:border-blue-500">
-                    <p class="text-xs text-slate-500 mt-1">Alphanumeric and hyphens only</p>
+                    <p class="text-xs text-slate-500 mt-1">Alphanumeric and hyphens only. Importing a running project? Use exactly its name so deploy adopts its containers.</p>
                 </div>
 
                 <!-- Description -->
@@ -202,6 +242,12 @@
                         </div>
                     </div>
 
+                    <div class="mb-2">
+                        <label for="stack-create-file" class="text-xs text-slate-400">Load from a file (e.g. a Portainer or old-server compose file):</label>
+                        <input id="stack-create-file" type="file" accept=".yml,.yaml,.txt" @change="loadFile($event, 'composeYaml')"
+                               class="block text-xs text-slate-300 mt-1">
+                    </div>
+
                     <textarea id="stack-create-yaml" x-model="createModal.composeYaml"
                               rows="12"
                               placeholder="version: '3.8'
@@ -226,6 +272,15 @@ services:
                             ✗ Invalid: <span x-text="yamlValidation.error"></span>
                         </span>
                     </div>
+                </div>
+
+                <!-- Existing .env -->
+                <div>
+                    <label for="stack-create-env" class="block text-slate-300 text-sm font-medium mb-1">.env (optional)</label>
+                    <textarea id="stack-create-env" x-model="createModal.envText" rows="3" spellcheck="false"
+                              placeholder="KEY=value (variables the compose file uses)"
+                              class="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 font-mono text-sm"></textarea>
+                    <input type="file" accept=".env,.txt" aria-label="Load .env from a file" @change="loadFile($event, 'envText')" class="block text-xs text-slate-300 mt-1">
                 </div>
 
                 <!-- Error Display -->
@@ -452,10 +507,12 @@ services:
 function stacksComponent() {
     return {
         stacks: [],
+        externalStacks: [],
+        report: { show: false, name: '', warnings: [] },
         loading: false,
         initialLoadComplete: false,  // Track if first load is done to prevent flashing on polling
         toast: { show: false, type: 'success', message: '' },
-        createModal: { show: false, name: '', description: '', composeYaml: '', loading: false, error: null },
+        createModal: { show: false, name: '', description: '', composeYaml: '', envText: '', notes: [], loading: false, error: null },
         editModal: { show: false, stack: null, description: '', composeYaml: '', redeploy: false, loading: false, error: null },
         detailsModal: { show: false, stack: null },
         deleteModal: { show: false, stack: null, removeVolumes: false, loading: false },
@@ -486,11 +543,14 @@ function stacksComponent() {
                 this.loading = true;
             }
             try {
-                const response = await fetch('/api/stacks');
+                const response = await fetch('/api/stacks?include_external=true');
                 const data = await response.json();
                 if (data.success) {
                     // STABLE SORT by name to prevent flickering
-                    this.stacks = (data.stacks || []).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+                    const byName = (a, b) => (a.name || '').localeCompare(b.name || '');
+                    const all = data.stacks || [];
+                    this.stacks = all.filter(s => s.managed).sort(byName);
+                    this.externalStacks = all.filter(s => !s.managed).sort(byName);
                 } else {
                     this.showToast(data.error || 'Failed to load stacks', 'error');
                 }
@@ -516,16 +576,20 @@ function stacksComponent() {
                     body: JSON.stringify({
                         name: this.createModal.name,
                         description: this.createModal.description,
-                        compose_yaml: this.createModal.composeYaml
+                        compose_yaml: this.createModal.composeYaml,
+                        env_text: this.createModal.envText
                     })
                 });
                 const data = await response.json();
                 if (data.success) {
                     this.showToast(`Stack '${data.stack.name}' created successfully`, 'success');
                     this.createModal.show = false;
+                    this.report = { show: (data.warnings || []).length > 0, name: data.stack.name, warnings: data.warnings || [] };
                     this.createModal.name = '';
                     this.createModal.description = '';
                     this.createModal.composeYaml = '';
+                    this.createModal.envText = '';
+                    this.createModal.notes = [];
                     await this.loadStacks();
                 } else {
                     this.createModal.error = data.error || 'Failed to create stack';
@@ -622,8 +686,43 @@ function stacksComponent() {
         },
 
         showCreateModal() {
+            this.createModal.notes = [];
             this.createModal.show = true;
             this.createModal.error = null;
+        },
+
+        // Read a chosen file into the compose or .env box (the text stays editable)
+        loadFile(event, field) {
+            const file = event.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = () => { this.createModal[field] = reader.result; };
+            reader.readAsText(file);
+        },
+
+        // Draft a compose file from an external project's containers, for review before saving
+        async adoptStack(stack) {
+            try {
+                const response = await fetch(`/api/stacks/${encodeURIComponent(stack.id)}/draft`);
+                const data = await response.json();
+                if (!data.success) {
+                    this.showToast(data.error || 'Failed to read the project', 'error');
+                    return;
+                }
+                this.createModal.name = data.name;
+                this.createModal.description = 'Adopted from a running compose project';
+                this.createModal.composeYaml = data.compose_yaml;
+                this.createModal.envText = '';
+                this.createModal.notes = [...data.warnings];
+                if (data.original_file) {
+                    this.createModal.notes.push(`The original file was ${data.original_file} (inside whatever tool created it). Use it instead if you can reach it.`);
+                }
+                this.createModal.error = null;
+                this.createModal.show = true;
+            } catch (error) {
+                console.error('adoptStack:', error);
+                this.showToast('Failed to read the project', 'error');
+            }
         },
 
         async showEditModal(stack) {

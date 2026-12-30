@@ -8,7 +8,8 @@ the stack's name is its id, and every action runs the real `docker compose`
 Endpoints:
 - GET    /api/stacks               List stacks (?include_external=true adds compose projects started elsewhere)
 - GET    /api/stacks/<name>        Stack details and the state of each container
-- POST   /api/stacks               Create a stack: {"name", "compose_yaml", "description"?, "env_vars"?}
+- GET    /api/stacks/<name>/draft  Draft compose file rebuilt from an external project's containers
+- POST   /api/stacks               Create a stack: {"name", "compose_yaml", "description"?, "env_vars"? or "env_text"?}
 - PUT    /api/stacks/<name>        Replace the compose file: {"compose_yaml", "description"?, "redeploy"?}
 - POST   /api/stacks/<name>/deploy docker compose up -d
 - POST   /api/stacks/<name>/start  docker compose start
@@ -67,6 +68,12 @@ def get_stack(stack_id):
     return _respond(lambda m: m.get_stack(stack_id))
 
 
+@stacks_bp.route('/<stack_id>/draft', methods=['GET'])
+@require_auth()
+def draft_stack(stack_id):
+    return _respond(lambda m: m.draft_from_project(stack_id))
+
+
 @stacks_bp.route('', methods=['POST'])
 @require_auth()
 @limiter.limit("30 per minute", scope="mutation_limit")
@@ -80,6 +87,7 @@ def create_stack():
             compose_yaml=data['compose_yaml'],
             description=data.get('description'),
             env_vars=data.get('env_vars'),
+            env_text=data.get('env_text'),
         )
     return _respond(create, 201)
 

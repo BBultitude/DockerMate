@@ -1,11 +1,11 @@
-FROM python:3.11-slim-bookworm
+FROM python:3.15-slim-trixie
 
 # Metadata
 LABEL maintainer="DockerMate Contributors"
 LABEL description="Intelligent Docker Management for Home Labs"
 
 # Install system dependencies and create app user
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && apt-get upgrade -y && apt-get install -y \
     curl \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/* \

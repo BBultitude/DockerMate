@@ -45,11 +45,7 @@ source venv/bin/activate  # Linux/Mac
 venv\Scripts\activate  # Windows
 
 # Install dependencies
-pip install -r requirements.txt
-pip install -r requirements-dev.txt
-
-# Install pre-commit hooks
-pre-commit install
+pip install -r requirements-dev.txt  # runtime + test/audit tools
 ```
 
 ### 3. Create Feature Branch
@@ -67,9 +63,6 @@ git checkout -b feature/amazing-feature
 We follow [PEP 8](https://pep8.org/) with these additions:
 
 ```python
-# Use Black formatter (required)
-black backend/ frontend/ tests/
-
 # Use type hints (required)
 def calculate_size(max_containers: int, ips_per_container: int = 1) -> dict:
     """
@@ -183,21 +176,10 @@ bash tests/integration/test_container_lifecycle.sh
 pytest --cov=backend tests/
 ```
 
-### 3. Run Linters
+### 3. Check dependencies
 
 ```bash
-# Format code
-black backend/ frontend/ tests/
-
-# Type checking
-mypy backend/
-
-# Linting
-flake8 backend/
-pylint backend/
-
-# Pre-commit hooks (runs automatically on commit)
-pre-commit run --all-files
+pip-audit -r requirements.txt
 ```
 
 ### 4. Update Documentation
@@ -227,7 +209,7 @@ def new_feature(param: str) -> dict:
 
 Update relevant markdown files:
 - `README.md` - User-facing changes
-- `DESIGN.md` - Architecture changes
+- `DESIGN-v3.md` - Architecture changes (it is the design authority)
 - `docs/` - Feature documentation
 
 ### 5. Commit Changes
@@ -502,7 +484,7 @@ Violations can be reported by opening an issue on [GitHub](https://github.com/BB
 
 - 💬 [GitHub Discussions](https://github.com/BBultitude/DockerMate/discussions)
 - 🐛 [Issue Tracker](https://github.com/BBultitude/DockerMate/issues)
-- 📖 [Design Document](https://github.com/BBultitude/DockerMate/blob/main/DESIGN.md)
+- 📖 [Design Document](https://github.com/BBultitude/DockerMate/blob/master/DESIGN-v3.md)
 
 ---
 

@@ -1,591 +1,250 @@
-# Docker Compose Development Guide
+# Docker Compose Guide
 
-## Overview
+How to run DockerMate with Docker Compose, how to develop on it, and how stacks work (including moving them in from Portainer or another host).
 
-DockerMate uses Docker Compose for development to match production architecture and avoid permission issues with the Docker socket. This guide covers setup, daily workflow, and troubleshooting.
+Design reference: [DESIGN-v3.md](DESIGN-v3.md). Install overview: [README.md](README.md).
 
-## Quick Start
+## Contents
+1. [Run it](#run-it)
+2. [Develop](#develop)
+3. [Stacks](#stacks)
+4. [Troubleshooting](#troubleshooting)
+5. [Useful commands](#useful-commands)
+
+---
+
+## Run it
+
+Uses `docker-compose.yml`. DockerMate runs over HTTPS with a self-signed certificate.
 
 ```bash
-# Start development environment
-docker compose -f docker-compose.dev.yml up --build
+git clone https://github.com/BBultitude/DockerMate.git
+cd DockerMate
 
-# Access application (self-signed certificate - accept the browser warning)
-# https://localhost:5000
+# The container runs as uid 1000, which is not in the docker group: give it the socket's group
+export DOCKER_GID=$(getent group docker | cut -d: -f3)
 
-# First visit: create the admin account on the setup page
+docker compose up -d --build
 ```
 
-## Prerequisites
+Open `https://<host>:5000`, accept the certificate warning once, and create the admin account on the setup page.
 
-- Docker Engine 20.10+ with Compose plugin
-- Docker daemon running
-- User in `docker` group (or use `sudo`)
+### Use the published image instead of building
 
-### Setup Docker Access (First Time Only)
+The Image workflow publishes `ghcr.io/bbultitude/dockermate` (`:edge` follows `master`, `:X.Y.Z` are releases). Replace the `build: .` and `image:` lines in `docker-compose.yml` with:
+
+```yaml
+    image: ghcr.io/bbultitude/dockermate:edge
+```
+
+then `docker compose pull && docker compose up -d`.
+
+### What gets mounted
+
+| Host folder | In the container | Holds |
+|---|---|---|
+| `./data` | `/app/data` | `dockermate.db`, `ssl/`, `secret_key`, `backups/` |
+| `./stacks` | `/app/stacks` | one folder per stack with `docker-compose.yml` and `.env` |
+| `./exports` | `/app/exports` | volume backups |
+| `/var/run/docker.sock` | same | Docker access. **This is root-equivalent control of the host**, even with `:ro`. |
+
+Use bind mounts (not named volumes) for `stacks/` and `exports/`: DockerMate maps them to host paths so the commands it runs and shows work on the host.
+
+### Settings
+
+Set in the `environment:` section of the compose file.
+
+| Variable | Default | Description |
+|---|---|---|
+| `TZ` | `UTC` | Time zone |
+| `DOCKERMATE_SESSION_EXPIRY` | `8h` | Login session length |
+| `DOCKERMATE_REMEMBER_ME_EXPIRY` | `7d` | "Remember me" length |
+| `DOCKERMATE_HOST_IP` | unset | Host LAN address to add to the certificate, so the browser accepts it by IP |
+| `SECRET_KEY` | generated once in `data/secret_key` | Flask secret key |
+| `DOCKERMATE_DATA_DIR` | `/app/data` | Where data lives (see [docs/STORAGE_CONFIGURATION.md](docs/STORAGE_CONFIGURATION.md)) |
+| `DOCKERMATE_DATABASE_PATH` | `<data dir>/dockermate.db` | Database file |
+
+### Upgrade
 
 ```bash
-# Add your user to docker group
+git pull
+docker compose up -d --build        # or: docker compose pull && docker compose up -d
+```
+
+The entrypoint runs `alembic upgrade head` before starting. The v3 migration (which drops the old mirror tables) first copies the database to `data/backups/` and stops if it cannot. Your stacks are not affected: their files are in `./stacks` and their containers belong to compose.
+
+**Back up `data/dockermate.db`** (or run `manage.py export-notes`): it holds your login and the notes you added after creating things. Stacks, containers, networks and volumes do not depend on it.
+
+---
+
+## Develop
+
+Uses `docker-compose.dev.yml` and `Dockerfile.dev` (installs `requirements-dev.txt`, so `pytest` is available in the container). The container is named `dockermate-dev`.
+
+```bash
+export DOCKER_GID=$(getent group docker | cut -d: -f3)
+docker compose -f docker-compose.dev.yml up --build
+```
+
+The dev file bind-mounts `backend/`, `frontend/`, `app.py`, `manage.py`, `migrations/` and `alembic.ini`, so edits show up inside the container. DockerMate still runs under **gunicorn (one worker) over HTTPS**, exactly as in production. gunicorn does not reload Python code on its own, so:
+
+```bash
+docker restart dockermate-dev       # after changing Python files
+```
+
+Template and static file changes only need a browser refresh.
+
+### Tests
+
+```bash
+make test                                    # on the host (needs requirements-dev.txt)
+docker exec dockermate-dev python -m pytest tests -q    # inside the dev container
+```
+
+Local setup without Docker: see "Option 3" in the [README](README.md#option-3-local-development) (Python 3.15, `pip install -r requirements-dev.txt`).
+
+### When to rebuild
+
+| Change | Action |
+|---|---|
+| Python or template file (mounted) | `docker restart dockermate-dev` for Python; refresh the browser for templates |
+| `requirements.txt` or `requirements-dev.txt` | `docker compose -f docker-compose.dev.yml up --build` |
+| `Dockerfile.dev`, `docker/install-compose.sh` | `up --build` |
+| A file that is not mounted (e.g. `gunicorn.conf.py`) | `up --build` |
+
+### Docker socket access (first time)
+
+```bash
 sudo usermod -aG docker $USER
-
-# Apply group membership (choose one):
-newgrp docker              # Quick refresh
-# OR
-logout && login            # Full reset
-
-# Verify Docker access
-docker ps                  # Should work without sudo
-
-# Start Docker daemon if needed
-sudo systemctl start docker
-sudo systemctl enable docker  # Auto-start on boot
+newgrp docker            # or log out and in
+docker ps                # should work without sudo
 ```
 
-## Development Environment
+---
 
-### File Structure
+## Stacks
 
-```
-dockermate/
-├── docker-compose.dev.yml     # Development orchestration
-├── Dockerfile.dev             # Development container image
-├── app_dev.py                 # Flask app (HTTP, debug mode)
-├── backend/                   # Live-mounted for auto-reload
-├── frontend/                  # Live-mounted for auto-reload
-├── data/                      # Database persistence
-└── certs/                     # SSL certificates
-```
-
-### Architecture
+A stack is a folder. DockerMate keeps no copy of it in the database, and the real `docker compose` does all the work, so every compose feature works (networks, `depends_on`, healthchecks, profiles, `build`).
 
 ```
-┌─────────────────────────────────────┐
-│  DockerMate Container               │
-│  ┌───────────────────────────────┐  │
-│  │  Flask App (app_dev.py)       │  │
-│  │  Port: 5000                   │  │
-│  │  Mode: HTTP + Debug           │  │
-│  └───────────────────────────────┘  │
-│         │                            │
-│         │ Bind Mounts                │
-│         ├─ ./backend  (live reload) │
-│         ├─ ./frontend (live reload) │
-│         └─ /var/run/docker.sock     │
-│                 │                    │
-└─────────────────┼────────────────────┘
-                  │
-                  ▼
-         Host Docker Daemon
+stacks/
+└── media/                      # the folder name is the compose project name
+    ├── docker-compose.yml      # the stack
+    └── .env                    # optional variables compose reads
 ```
 
-## Daily Workflow
+Names match `^[a-z0-9][a-z0-9_-]*$` (anything else is converted, for example `My Media` becomes `my-media`).
 
-### Starting Development
+### What each button runs
 
-```bash
-# Start containers (builds on first run)
-docker compose -f docker-compose.dev.yml up
+The Details dialog shows these commands, and DockerMate runs the same ones (`backend/cli.py` `stack_argv`):
 
-# Or start in background (detached)
-docker compose -f docker-compose.dev.yml up -d
+| Action | Command |
+|---|---|
+| Create / edit | `docker compose -p <name> -f <file> config -q` (a rejected edit keeps the old file) |
+| Deploy | `docker compose -p <name> -f <file> up -d` (creates what is missing, recreates only what changed) |
+| Stop / Start | `docker compose -p <name> -f <file> stop` / `start` |
+| Logs | `docker compose -p <name> -f <file> logs --tail 100` |
+| Delete | `docker compose -p <name> -f <file> down` (`-v` only if you ticked "remove volumes") |
 
-# View logs (if detached)
-docker compose -f docker-compose.dev.yml logs -f
-```
+Because DockerMate runs compose inside its own container, it adds `--project-directory <host path>` and `--env-file` so relative paths in your file (`./data:/data`) resolve on the **host**. Delete removes only `docker-compose.yml`, `.env` and the temporary candidate file. Any data a compose file bind-mounts inside the stack folder stays, and so does the folder.
 
-### Making Code Changes
+### Surviving rebuilds, upgrades and database loss
 
-**No rebuild required for code changes!**
+What defines a stack lives outside the database:
 
-1. Edit Python files in `backend/` or templates in `frontend/`
-2. Save file
-3. Flask detects change and auto-reloads (1-2 seconds)
-4. Refresh browser to see changes
+| Thing | Where it lives |
+|---|---|
+| The stack definition | `stacks/<name>/docker-compose.yml` and `.env` (your bind mount) |
+| Which containers belong to it | compose labels on the containers (`com.docker.compose.project`) |
+| Named volumes and networks | Docker |
+| Description, deployed time, "managed" marks | notes in `data/dockermate.db` |
 
-Example:
-```bash
-# Edit a file
-vim backend/api/containers.py
+So rebuilding or replacing DockerMate (same `stacks/` folder mounted) keeps every stack and does not touch running containers. If you lose the database, the stacks still list from their files; only the description and deploy time are gone, and the managed mark is applied again the next time you deploy. This was checked on real Docker: a fresh DockerMate on the same `stacks/` and `data/` folders redeployed two stacks without recreating a container.
 
-# Save and Flask automatically reloads
-# Check logs: "Detected change, reloading..."
+### Moving stacks in (from Portainer or another host)
 
-# Test immediately in browser
-curl http://localhost:5000/api/containers
-```
+**1. You have the compose file** (best case)
 
-### Stopping Development
+1. Stacks page, **Create / Import Stack**.
+2. Name: use **exactly the name of the existing compose project**. Find it with `docker inspect <container> --format '{{index .Config.Labels "com.docker.compose.project"}}'`, or read the names under **Not managed by DockerMate**. A different name creates a second copy instead of adopting the running one.
+3. Load the file (or paste it). If the old stack had environment variables, paste or load its `.env` too.
+4. Save, read the report, then **Deploy**.
 
-```bash
-# Stop containers (preserves database)
-docker compose -f docker-compose.dev.yml down
+Deploying under the same project name makes compose adopt the existing containers and named volumes. It recreates a container only if its configuration differs from the file. Its data in named volumes is kept.
 
-# Stop and remove volumes (clean slate)
-docker compose -f docker-compose.dev.yml down -v
-```
+**2. The project is running and you have no file**
 
-## When to Rebuild
+It is listed under **Not managed by DockerMate**. **Adopt** rebuilds a draft compose file from the live containers (image, ports, mounts, environment, labels, restart policy, command, user, privileged, capabilities, CPU and memory limits, networks). Review it, then save and deploy.
 
-| Change Type | Action Required | Command |
-|-------------|----------------|---------|
-| Edit `.py` or `.html` files | ✅ None (auto-reload) | Just save file |
-| Change `requirements.txt` | 🔄 Rebuild image | `docker compose up --build` |
-| Change `Dockerfile.dev` | 🔄 Rebuild image | `docker compose up --build` |
-| Change `docker-compose.dev.yml` | 🔄 Recreate containers | `docker compose up --force-recreate` |
-| Flask crashed | 🔄 Restart service | `docker compose restart` |
+The draft is lossy: healthchecks, `depends_on`, devices, logging and similar settings are not rebuilt, so the first deploy may recreate containers. Named volumes are marked `external` so compose never prefixes, copies or removes them. If the old tool still has the original file (the Adopt dialog shows `com.docker.compose.project.config_files`), use that instead.
 
-### Rebuild Commands
+**The report** after a save lists what will differ. Read it before deploying:
 
-```bash
-# Rebuild and start
-docker compose -f docker-compose.dev.yml up --build
+| Warning | What it means | What to do |
+|---|---|---|
+| Relative bind mount (`./data`) | It now resolves inside `stacks/<name>/` | Copy the data there, or change the path to an absolute one |
+| `build:` section | Build files must exist in the stack folder | Copy them in |
+| External network or volume does not exist | Deploy will fail | Create it first (Networks and Volumes pages) |
+| Variable `X` is not set | Compose will substitute an empty value | Add it to the `.env` |
+| Name was changed | Names are lower-cased and cleaned | Rename the stack to match the old project if you want to adopt it |
+| N existing containers belong to this project | Deploy adopts them | Expected when migrating |
 
-# Force recreate without rebuild
-docker compose -f docker-compose.dev.yml up --force-recreate
+**Before a big move:** back up `data/dockermate.db`, `stacks/`, and (for important data) run a volume backup from the Volumes page.
 
-# Restart single service
-docker compose -f docker-compose.dev.yml restart dockermate
-```
+**Secrets:** an adopted draft includes environment values (passwords) in plain text in `docker-compose.yml`. Move them to `.env` if you share or back up the stacks folder.
 
-## Testing Container Management
-
-### Create Container via API
-
-```bash
-curl -X POST http://localhost:5000/api/containers \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "test-nginx",
-    "image": "nginx:latest",
-    "environment": "DEV",
-    "ports": {"80/tcp": "8081"},
-    "auto_start": true,
-    "pull_if_missing": true
-  }'
-```
-
-Expected response:
-```json
-{
-  "success": true,
-  "data": {
-    "id": 1,
-    "name": "test-nginx",
-    "state": "running",
-    "environment": "DEV",
-    ...
-  }
-}
-```
-
-### Verify Container
-
-```bash
-# View in DockerMate UI
-http://localhost:5000/containers
-
-# Verify on host Docker
-docker ps
-
-# Check container logs
-docker logs test-nginx
-```
-
-### Container Actions
-
-```bash
-# List containers
-curl http://localhost:5000/api/containers
-
-# Get hardware profile
-curl http://localhost:5000/api/system/hardware
-
-# Stop container
-curl -X POST http://localhost:5000/api/containers/1/stop
-
-# Start container
-curl -X POST http://localhost:5000/api/containers/1/start
-
-# Delete container
-curl -X DELETE http://localhost:5000/api/containers/1
-```
+---
 
 ## Troubleshooting
 
-### Setup Not Complete Error
+**Cannot connect to the Docker daemon / permission denied on the socket**
+`DOCKER_GID` is wrong. Run `export DOCKER_GID=$(getent group docker | cut -d: -f3)` and recreate the container (`docker compose up -d --force-recreate`). Check the socket on the host: `ls -l /var/run/docker.sock`.
 
-If you see "Setup not complete. Please complete initial setup":
+**Permission denied writing `./data`, `./stacks` or `./exports`**
+The container runs as uid 1000. `sudo chown -R 1000:1000 data stacks exports`.
 
-```bash
-# The entrypoint script should auto-create admin user
-# Check logs for initialization messages
-docker compose -f docker-compose.dev.yml logs
+**Browser says the certificate is invalid for the IP**
+Set `DOCKERMATE_HOST_IP=<your LAN IP>` and restart. The certificate is regenerated when the host IPs change.
 
-# If database is corrupted, reset it
-docker compose -f docker-compose.dev.yml down -v
-docker compose -f docker-compose.dev.yml up --build
+**Port 5000 already in use**
+`ss -tlnp | grep 5000`, stop that process, or change the left side of `"5000:5000"` in the compose file.
 
-# First visit to https://localhost:5000 shows the setup page to create the admin account
-```
+**A stack deploy says "docker compose rejected the file"**
+The last lines of compose's own error are shown. Check indentation and that referenced networks and volumes exist.
 
-### Container Won't Start
+**A stack's bind-mounted data is missing after import**
+The compose file used relative paths. See the report in "Moving stacks in".
 
-```bash
-# View logs
-docker compose -f docker-compose.dev.yml logs
+**429 "Rate limit exceeded"**
+Login allows 5 failures per 15 minutes, deploys 10 per minute and other changes 30 per minute. Wait and retry. Limits reset when the container restarts.
 
-# Check Docker daemon
-sudo systemctl status docker
+**Forgot the password**
+`docker exec -it dockermate python manage.py reset-password --temp` (use `dockermate-dev` for the dev container).
 
-# Verify socket permissions
-ls -l /var/run/docker.sock
-# Should show: srw-rw---- 1 root docker
+**Container reports unhealthy on a Raspberry Pi with USB storage**
+The default healthcheck (10 s timeout) can be too strict. Raise `timeout` to 30 s and `interval` to 60 s in your compose file (known item DEPLOY-002 in [ISSUES.md](ISSUES.md)).
 
-# Restart everything
-docker compose -f docker-compose.dev.yml restart
-```
+**Changes not showing in the dev container**
+Python files need `docker restart dockermate-dev` (gunicorn does not reload). If a bind-mounted change still does not appear, `docker compose -f docker-compose.dev.yml up -d --force-recreate`.
 
-### Port Already in Use
+---
 
-```bash
-# Check what's using port 5000
-sudo lsof -i :5000
-
-# Stop conflicting process
-pkill -f app_dev.py
-
-# Or change port in docker-compose.dev.yml:
-ports:
-  - "5001:5000"  # Use 5001 on host instead
-```
-
-### Permission Denied Errors
+## Useful commands
 
 ```bash
-# Database files owned by root
-sudo chown -R $USER:$USER data/
-
-# Docker socket not accessible
-sudo usermod -aG docker $USER
-newgrp docker
-
-# Using sudo for docker-compose
-# Fix: Add user to docker group (see Setup section)
+docker compose logs -f                      # follow logs
+docker compose logs --tail 100              # last 100 lines
+docker compose restart dockermate           # restart
+docker compose down                         # stop (keeps ./data, ./stacks, ./exports)
+docker exec -it dockermate bash             # shell inside
+docker exec dockermate python manage.py export-notes /app/exports/notes.json
+docker exec dockermate python manage.py import-notes /app/exports/notes.json
+cp data/dockermate.db data/dockermate.db.bak    # back up the database (stop first for a clean copy)
 ```
 
-### Changes Not Reflecting
+Do not run `docker compose down -v` or delete `./data` unless you want to lose your login and notes.
 
-```bash
-# Force rebuild
-docker compose -f docker-compose.dev.yml up --build
+---
 
-# Clear Python cache
-find . -type d -name __pycache__ -exec rm -rf {} +
-find . -type f -name "*.pyc" -delete
-
-# Check if volumes mounted correctly
-docker compose -f docker-compose.dev.yml exec dockermate ls -la /app/backend
-```
-
-### Cannot Connect to Docker Daemon
-
-```bash
-# From inside container
-docker compose -f docker-compose.dev.yml exec dockermate \
-  ls -la /var/run/docker.sock
-
-# Should show socket is mounted
-# If not, check docker-compose.dev.yml volumes section
-
-# Verify socket on host
-ls -la /var/run/docker.sock
-```
-
-### Flask Not Auto-Reloading
-
-```bash
-# Check Flask environment variables
-docker compose -f docker-compose.dev.yml exec dockermate env | grep FLASK
-
-# Should show:
-# FLASK_ENV=development
-# FLASK_DEBUG=1
-
-# Restart with fresh build
-docker compose -f docker-compose.dev.yml down
-docker compose -f docker-compose.dev.yml up --build
-```
-
-## Useful Commands
-
-### Container Management
-
-```bash
-# List running containers
-docker compose -f docker-compose.dev.yml ps
-
-# Execute command in container
-docker compose -f docker-compose.dev.yml exec dockermate bash
-
-# View real-time logs
-docker compose -f docker-compose.dev.yml logs -f
-
-# View last 100 log lines
-docker compose -f docker-compose.dev.yml logs --tail=100
-
-# Restart specific service
-docker compose -f docker-compose.dev.yml restart dockermate
-```
-
-### Database Management
-
-```bash
-# Access SQLite database
-docker compose -f docker-compose.dev.yml exec dockermate \
-  sqlite3 /app/data/dockermate.db
-
-# Backup database
-docker compose -f docker-compose.dev.yml exec dockermate \
-  cp /app/data/dockermate.db /app/data/backup.db
-
-# View database on host
-sqlite3 data/dockermate.db "SELECT * FROM containers;"
-```
-
-### Cleanup
-
-```bash
-# Stop and remove containers
-docker compose -f docker-compose.dev.yml down
-
-# Remove volumes (deletes database!)
-docker compose -f docker-compose.dev.yml down -v
-
-# Remove images
-docker compose -f docker-compose.dev.yml down --rmi all
-
-# Complete cleanup
-docker compose -f docker-compose.dev.yml down -v --rmi all --remove-orphans
-```
-
-## Environment Variables
-
-Configure in `docker-compose.dev.yml`:
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `FLASK_ENV` | `development` | Flask environment mode |
-| `FLASK_DEBUG` | `1` | Enable debug mode |
-| `DATABASE_PATH` | `/app/data/dockermate.db` | SQLite database location |
-| `DOCKERMATE_SESSION_EXPIRY` | `8h` | Login session length |
-| `PYTHONUNBUFFERED` | `1` | Show logs immediately |
-
-## Production vs Development
-
-### Development (docker-compose.dev.yml)
-
-- ✅ HTTP only (no SSL complexity)
-- ✅ Debug mode enabled
-- ✅ Live code reload
-- ✅ Mounted source code
-- ✅ Verbose logging
-- ✅ Port 5000 exposed
-
-### Production (docker-compose.yml - Coming in Sprint 6)
-
-- ✅ HTTPS with certificates
-- ✅ Production optimizations
-- ✅ No debug mode
-- ✅ Baked code (no mounts)
-- ✅ Structured logging
-- ✅ Health checks
-- ✅ Restart policies
-- ✅ Resource limits
-
-## Testing Checklist
-
-Before committing changes, verify:
-
-- [ ] Container starts successfully
-- [ ] API endpoints respond correctly
-- [ ] UI loads without errors
-- [ ] Container creation works
-- [ ] Container actions (start/stop/delete) work
-- [ ] Hardware profile displays correctly
-- [ ] Database persists after restart
-- [ ] Logs show no errors
-- [ ] Browser console shows no errors
-
-## Integration Tests
-
-```bash
-# Run full integration test
-./scripts/test_docker_compose.sh
-
-# Manual verification
-docker compose -f docker-compose.dev.yml up -d
-
-# Wait for startup
-sleep 5
-
-# Test health endpoint
-curl http://localhost:5000/api/health
-
-# Test hardware endpoint
-curl http://localhost:5000/api/system/hardware
-
-# Test containers endpoint
-curl http://localhost:5000/api/containers
-
-# Test UI loads
-curl -I http://localhost:5000/containers
-
-# Cleanup
-docker compose -f docker-compose.dev.yml down
-```
-
-## Performance Tips
-
-### Optimize Build Times
-
-```bash
-# Use BuildKit for faster builds
-DOCKER_BUILDKIT=1 docker compose -f docker-compose.dev.yml build
-
-# Skip unnecessary rebuilds
-docker compose -f docker-compose.dev.yml up --no-build
-```
-
-### Reduce Log Noise
-
-```bash
-# Only show errors
-docker compose -f docker-compose.dev.yml up --quiet-pull
-
-# Limit log lines
-docker compose -f docker-compose.dev.yml logs --tail=50
-```
-
-### Speed Up Iteration
-
-```bash
-# Start detached and tail logs
-docker compose -f docker-compose.dev.yml up -d && \
-  docker compose -f docker-compose.dev.yml logs -f
-```
-
-## Getting Help
-
-- Check logs: `docker compose -f docker-compose.dev.yml logs`
-- Inspect container: `docker compose -f docker-compose.dev.yml exec dockermate bash`
-- View configuration: `docker compose -f docker-compose.dev.yml config`
-- GitHub Issues: [DockerMate Issues](https://github.com/BBultitude/DockerMate/issues)
-
-## Contributing
-
-When submitting pull requests:
-
-1. Test changes with `docker compose -f docker-compose.dev.yml up --build`
-2. Verify all API endpoints work
-3. Check UI functionality
-4. Include any new environment variables in documentation
-5. Update this guide if workflow changes
-
-## Quick Reference
-
-### Essential Commands
-
-```bash
-# Start development
-docker compose -f docker-compose.dev.yml up
-
-# Start in background
-docker compose -f docker-compose.dev.yml up -d
-
-# Stop everything
-docker compose -f docker-compose.dev.yml down
-
-# Rebuild and start
-docker compose -f docker-compose.dev.yml up --build
-
-# View logs
-docker compose -f docker-compose.dev.yml logs -f
-
-# Restart service
-docker compose -f docker-compose.dev.yml restart
-
-# Execute command in container
-docker compose -f docker-compose.dev.yml exec dockermate bash
-```
-
-### Common Tasks
-
-#### First Time Setup
-```bash
-sudo usermod -aG docker $USER
-newgrp docker
-docker compose -f docker-compose.dev.yml up --build
-```
-
-#### Daily Workflow
-```bash
-docker compose -f docker-compose.dev.yml up
-# Edit code → Save → Auto-reload
-# Ctrl+C to stop
-docker compose -f docker-compose.dev.yml down
-```
-
-#### Testing API
-```bash
-# Create container
-curl -X POST http://localhost:5000/api/containers \
-  -H "Content-Type: application/json" \
-  -d '{"name":"test","image":"nginx:latest","ports":{"80/tcp":"8081"}}'
-
-# List containers
-curl http://localhost:5000/api/containers
-
-# View UI
-http://localhost:5000/containers
-```
-
-#### Troubleshooting
-```bash
-# View logs
-docker compose -f docker-compose.dev.yml logs
-
-# Restart
-docker compose -f docker-compose.dev.yml restart
-
-# Clean restart
-docker compose -f docker-compose.dev.yml down
-docker compose -f docker-compose.dev.yml up --build
-
-# Complete cleanup
-docker compose -f docker-compose.dev.yml down -v
-```
-
-### Port Format Reference
-
-```json
-{
-  "ports": {
-    "80/tcp": "8080",     # Container port 80 → Host port 8080
-    "443/tcp": "8443",    # Container port 443 → Host port 8443
-    "3000/tcp": "3000"    # Container port 3000 → Host port 3000
-  }
-}
-```
-
-### When to Rebuild
-
-| Change | Rebuild? | Command |
-|--------|----------|---------|
-| Python/HTML code | No | Auto-reload |
-| requirements.txt | Yes | `up --build` |
-| Dockerfile.dev | Yes | `up --build` |
-| docker-compose.dev.yml | Recreate | `up --force-recreate` |
-
-## License
-
-See [LICENSE](LICENSE) for details.
+MIT licence. See [LICENSE](LICENSE).

@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 import yaml
+from docker.errors import NotFound
 from sqlalchemy.orm import Session
 
 from backend import cli
@@ -41,6 +42,7 @@ from config import Config
 logger = logging.getLogger(__name__)
 
 PROJECT_LABEL = 'com.docker.compose.project'
+SERVICE_LABEL = 'com.docker.compose.service'
 COMPOSE_FILE = 'docker-compose.yml'
 _NAME = re.compile(r'^[a-z0-9][a-z0-9_-]*$')  # what compose accepts as a project name
 _ENV_KEY = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
@@ -135,6 +137,10 @@ class StackManager:
             lines.append(f"{key}='{value}'" if re.search(r'[\s#"$\\]', value) else f"{key}={value}")
         self._write(path, '\n'.join(lines) + '\n')
 
+    def _write_env_text(self, name: str, env_text: str) -> None:
+        """An existing .env (e.g. from Portainer or an old server) is kept as it is; compose validates it."""
+        self._write(os.path.join(self._dir(name), '.env'), env_text.rstrip('\n') + '\n')
+
     def _read_env(self, name: str) -> Dict[str, str]:
         path = os.path.join(self._dir(name), '.env')
         result: Dict[str, str] = {}
@@ -172,12 +178,45 @@ class StackManager:
             raise StackDeploymentError(_tail(result.stderr or result.stdout))
         return (result.stdout or '') + (result.stderr or '')
 
-    def _validate_with_compose(self, name: str, candidate_file: str) -> None:
-        """Let compose itself judge the file (variables, networks, depends_on...)."""
+    def _validate_with_compose(self, name: str, candidate_file: str) -> str:
+        """Let compose itself judge the file (variables, networks, depends_on...). Returns its warnings."""
         try:
-            self._run(name, 'config', file=candidate_file)
+            return self._run(name, 'config', file=candidate_file)
         except StackDeploymentError as e:
             raise ValidationError(f"docker compose rejected the file: {e}")
+
+    def _preflight(self, name: str, data: dict, compose_output: str) -> List[str]:
+        """Things that would make a deploy differ from what the user expects, e.g. after moving a stack in."""
+        warnings: List[str] = []
+        folder = host_path(self._dir(name))
+        for service, cfg in (data.get('services') or {}).items():
+            cfg = cfg if isinstance(cfg, dict) else {}
+            for volume in cfg.get('volumes') or []:
+                source = (volume.get('source') if volume.get('type') == 'bind' else None) if isinstance(volume, dict) \
+                    else str(volume).split(':')[0]
+                if source and str(source).startswith(('.', '~')):
+                    warnings.append(f"{service}: the bind mount '{source}' is relative, so it now points inside {folder}. "
+                                    f"Copy the existing data there or change it to an absolute path, or the service starts empty.")
+            if 'build' in cfg:
+                warnings.append(f"{service}: has a 'build:' section, so the build files must exist in {folder}.")
+        client = get_docker_client()
+        for kind, lookup in (('networks', client.networks.get), ('volumes', client.volumes.get)):
+            for key, cfg in (data.get(kind) or {}).items():
+                if not (isinstance(cfg, dict) and cfg.get('external')):
+                    continue
+                actual = cfg.get('name') or (cfg['external'].get('name') if isinstance(cfg['external'], dict) else None) or key
+                try:
+                    lookup(actual)
+                except NotFound:
+                    warnings.append(f"The external {kind[:-1]} '{actual}' does not exist yet; deploy will fail until you create it.")
+                except Exception as e:  # Docker unreachable: not this check's problem
+                    logger.warning(f"Could not check external {kind[:-1]} {actual}: {e}")
+        warnings += [f"docker compose: {line.strip()}" for line in compose_output.splitlines() if 'is not set' in line]
+        existing = self._containers_by_project().get(name, [])
+        if existing:
+            warnings.append(f"{len(existing)} existing container(s) already belong to a project called '{name}'. Deploy adopts "
+                            f"them and only recreates those whose settings differ; named volumes are kept.")
+        return warnings
 
     # ------------------------------------------------------------------
     # Describing stacks (files + live containers)
@@ -263,38 +302,151 @@ class StackManager:
             'id': c.id[:12],
             'name': c.name,
             'status': c.status,
-            'image': (c.image.tags[0] if c.image.tags else c.image.id[:12]),
+            # the image the container was created from; an image with several tags would show an arbitrary one
+            'image': (c.attrs.get('Config') or {}).get('Image') or (c.image.tags[0] if c.image.tags else c.image.id[:12]),
             'ports': c.ports,
         } for c in containers]
         return {'success': True, 'stack': stack}
 
     # ------------------------------------------------------------------
+    # Adopting a compose project that DockerMate did not create
+    # ------------------------------------------------------------------
+
+    def draft_from_project(self, name: str) -> dict:
+        """A compose file rebuilt from a running external project's containers, for review before it is saved.
+
+        Lossy on purpose (see the warnings): the real file is always better when it can be found.
+        """
+        name = (name or '').strip()
+        if os.path.isdir(self._dir(name)) and _NAME.match(name):
+            raise ValidationError(f"'{name}' is already a DockerMate stack")
+        containers = self._containers_by_project().get(name)
+        if not containers:
+            raise StackNotFoundError(f"No compose project '{name}' found")
+
+        services: Dict[str, dict] = {}
+        volumes: Dict[str, dict] = {}
+        networks: Dict[str, dict] = {}
+        for c in containers:
+            attrs = c.attrs
+            cfg, host = attrs.get('Config', {}), attrs.get('HostConfig', {})
+            try:
+                image_attrs = c.image.attrs
+            except Exception:
+                image_attrs = None
+            image_cfg = (image_attrs or {}).get('Config', {})
+            p = cli.params_from_inspect(attrs, image_attrs, mask_secrets=False)
+            labels = cfg.get('Labels') or {}
+            service = labels.get(SERVICE_LABEL) or p['name']
+            if service in services:  # scaled replicas share one service entry
+                continue
+
+            svc: Dict[str, Any] = {'image': p['image']}
+            if p['name'] not in (f"{name}-{service}-1", f"{name}_{service}_1"):
+                svc['container_name'] = p['name']
+            if p['ports']:
+                svc['ports'] = [f"{host_side}:{cport.replace('/tcp', '')}" if host_side else cport.replace('/tcp', '')
+                                for cport, host_side in p['ports'].items()]
+            mounts = []
+            for m in attrs.get('Mounts') or []:
+                if m.get('Type') == 'bind':
+                    mounts.append(f"{m['Source']}:{m['Destination']}" + ('' if m.get('RW', True) else ':ro'))
+                elif m.get('Type') == 'volume' and m.get('Name'):
+                    mounts.append(f"{m['Name']}:{m['Destination']}" + ('' if m.get('RW', True) else ':ro'))
+                    volumes[m['Name']] = {'external': True, 'name': m['Name']}  # keep the exact volume, never prefix or delete it
+            if mounts:
+                svc['volumes'] = mounts
+            if p['env_vars']:
+                svc['environment'] = p['env_vars']
+            extra_labels = {k: v for k, v in p['labels'].items() if not k.startswith('com.docker.compose.')}
+            if extra_labels:
+                svc['labels'] = extra_labels
+            if p['restart_policy'] and p['restart_policy'] != 'no':
+                svc['restart'] = p['restart_policy']
+            for key, image_key in (('command', 'Cmd'), ('entrypoint', 'Entrypoint')):
+                if cfg.get(image_key) and cfg.get(image_key) != image_cfg.get(image_key):
+                    svc[key] = cfg[image_key]
+            if cfg.get('User') and cfg.get('User') != image_cfg.get('User'):
+                svc['user'] = cfg['User']
+            if host.get('Privileged'):
+                svc['privileged'] = True
+            if host.get('CapAdd'):
+                svc['cap_add'] = host['CapAdd']
+            if p['cpu_limit']:
+                svc['cpus'] = p['cpu_limit']
+            if p['memory_limit']:
+                svc['mem_limit'] = p['memory_limit']
+            if host.get('NetworkMode') == 'host':
+                svc['network_mode'] = 'host'
+            else:
+                custom = [n for n in (attrs.get('NetworkSettings', {}).get('Networks') or {})
+                          if n not in (f"{name}_default", 'bridge')]
+                if custom:
+                    svc['networks'] = custom
+                    networks.update({n: {'external': True, 'name': n} for n in custom})
+            services[service] = svc
+
+        data: Dict[str, Any] = {'services': services}
+        if volumes:
+            data['volumes'] = volumes
+        if networks:
+            data['networks'] = networks
+        first = (containers[0].labels or {})
+        return {
+            'success': True,
+            'name': name,
+            'compose_yaml': yaml.safe_dump(data, sort_keys=False),
+            'original_file': first.get('com.docker.compose.project.config_files'),
+            'original_folder': first.get('com.docker.compose.project.working_dir'),
+            'warnings': [
+                "Rebuilt from the running containers, so treat it as a draft: healthchecks, depends_on, devices, logging "
+                "and similar settings are not reconstructed. Use the original compose file if you can find it.",
+                "Deploying it may recreate containers whose settings differ. Named volumes (kept as external) and "
+                "bind-mounted data are not touched.",
+                "Environment values, including any passwords, are written into the file exactly as they are.",
+            ],
+        }
+
+    # ------------------------------------------------------------------
     # Create / update
     # ------------------------------------------------------------------
 
-    def create_stack(self, name: str, compose_yaml: str, description: str = None, env_vars: dict = None) -> dict:
-        """Save a new stack (nothing runs until you deploy it)."""
-        name = self._sanitize_name(name)
+    def create_stack(self, name: str, compose_yaml: str, description: str = None, env_vars: dict = None,
+                     env_text: str = None) -> dict:
+        """Save a new stack (nothing runs until you deploy it).
+
+        Also the way in for stacks from Portainer or an older host: keep the project name the same and
+        deploy adopts the existing containers. The result's `warnings` say what will differ.
+        """
+        asked_name, name = name, self._sanitize_name(name)
         if not _NAME.match(name):
             raise ValidationError("Stack name must start with a letter or digit and use only letters, digits, '_' or '-'")
         if os.path.exists(self._dir(name)):
             raise ValidationError(f"Stack '{name}' already exists")
-        self._parse_yaml(compose_yaml)
+        data = self._parse_yaml(compose_yaml)
 
         os.makedirs(self._dir(name))
         try:
             self._write(self._file(name), compose_yaml)
-            self._write_env(name, env_vars)
-            self._validate_with_compose(name, self._file(name))
+            if env_text and env_text.strip():
+                self._write_env_text(name, env_text)
+            else:
+                self._write_env(name, env_vars)
+            compose_output = self._validate_with_compose(name, self._file(name))
+            warnings = self._preflight(name, data, compose_output)
         except Exception:
             shutil.rmtree(self._dir(name), ignore_errors=True)  # a half-made stack must not stay behind
             raise
 
         if description:
             annotations.set_value(self.db, 'stack', name, 'description', description)
+        self._mark_managed(name, self._containers_by_project().get(name, []))  # an adopted project's containers belong to this stack now
+        if name != (asked_name or '').strip():
+            warnings.insert(0, f"The name was saved as '{name}' (compose project names are lowercase letters, digits, - and _). "
+                               f"To adopt existing containers it must match the old project's name.")
         stack = self.get_stack(name)['stack']
         logger.info(f"Stack '{name}' created with {stack['service_count']} services")
-        return {'success': True, 'stack': stack,
+        return {'success': True, 'stack': stack, 'warnings': warnings,
                 'message': f"Stack '{name}' created with {stack['service_count']} services"}
 
     def update_stack(self, name_or_id: str, compose_yaml: str, description: str = None, redeploy: bool = False) -> dict:

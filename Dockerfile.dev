@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.15-slim-trixie
 
 WORKDIR /app
 
@@ -17,10 +17,10 @@ COPY --chmod=755 docker/install-compose.sh /tmp/install-compose.sh
 RUN /tmp/install-compose.sh && rm /tmp/install-compose.sh
 
 # Copy requirements
-COPY requirements.txt .
+COPY requirements.txt requirements-dev.txt ./
 
 # Install Python dependencies
-RUN pip install --no-cache-dir -r requirements.txt pytest==9.0.3 pytest-cov==4.1.0
+RUN pip install --no-cache-dir -r requirements-dev.txt
 
 # Copy application code (.dockerignore excludes secrets, .git, .env, certs, etc.)
 COPY --chown=dockermate:dockermate --chmod=755 . .
