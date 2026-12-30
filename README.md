@@ -7,7 +7,7 @@ A lightweight Portainer replacement for home labs, Raspberry Pi deployments and 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.15](https://img.shields.io/badge/python-3.15-blue.svg)](https://www.python.org/downloads/)
 [![Docker](https://img.shields.io/badge/docker-20.10+-blue.svg)](https://www.docker.com/)
-[![Version](https://img.shields.io/badge/version-1.0.0--RC3-green.svg)](PROJECT_STATUS.md)
+[![Version](https://img.shields.io/badge/version-1.0.0-green.svg)](PROJECT_STATUS.md)
 
 ---
 
@@ -103,10 +103,10 @@ docker run -d \
   -v "$PWD/data":/app/data \
   -v "$PWD/stacks":/app/stacks \
   -v "$PWD/exports":/app/exports \
-  ghcr.io/bbultitude/dockermate:edge
+  ghcr.io/bbultitude/dockermate:1.0.0
 ```
 
-Tags: `:edge` follows `master`; `:1.0.0-RC3` (and later `:X.Y.Z`) are releases; `:latest` is the newest stable release. Use bind mounts for `stacks/` and `exports/` so DockerMate can resolve their host paths.
+Tags: `:1.0.0` (and later `:X.Y.Z`) are releases; `:latest` is the newest stable release; `:edge` follows `master` and may be unfinished. Pin the version you want and change it when you upgrade. Use bind mounts for `stacks/` and `exports/` so DockerMate can resolve their host paths.
 
 If the package is private you will need `docker login ghcr.io` first.
 
@@ -225,12 +225,12 @@ For enterprise needs use **Portainer Business Edition** or fork DockerMate.
 
 ## 🏗️ Project Status
 
-**Version:** v1.0.0-RC3 (Release Candidate 3)
+**Version:** v1.0.0
 **Last updated:** December 30, 2026
 
-The v3 rewrite is complete: CLI spine, Docker as the source of truth, real compose stacks, stack import and adopt, Python 3.15 with current dependencies, and a GitHub-to-GHCR image pipeline. 415 tests pass, `pip-audit` is clean, and the image passes the Trivy gate.
+The v3 rewrite is complete: CLI spine, Docker as the source of truth, real compose stacks, stack import and adopt, Python 3.15 with current dependencies, and a GitHub-to-GHCR image pipeline. 440 tests pass, `pip-audit` is clean, and the image passes the Trivy gate.
 
-What is left before 1.0.0: run the image workflow on GitHub, tag the first release, run it on a Raspberry Pi for a week, and fix the two Medium items in [ISSUES.md](ISSUES.md). See [PROJECT_STATUS.md](PROJECT_STATUS.md).
+The phone layout covers every page, and every dialog has keyboard and screen-reader handling. What is left: a week of running on a Raspberry Pi, and the minor items in [ISSUES.md](ISSUES.md). See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 ---
 
@@ -238,8 +238,6 @@ What is left before 1.0.0: run the image workflow on GitHub, tag the first relea
 
 See [Improvements.md](Improvements.md) for the full backlog. The near-term items are:
 
-- 🏷️ First release `v1.0.0-RC3`, then 1.0.0
-- ♿ Shared modal component (dialog semantics, Escape, focus)
 - 🥧 Slower healthcheck defaults for Raspberry Pi with USB storage
 - 📥 Import stacks straight from a Portainer data folder
 - 🧾 Audit log, and an optional Docker socket proxy
@@ -303,7 +301,7 @@ MIT. See [LICENSE](LICENSE). Commercial use, modification, distribution and priv
 
 ## 🏅 Project Stats
 
-- **Tests:** 415 passing; 60% of `backend/` covered (`app.py` is not measured)
+- **Tests:** 440 passing; 62% of `backend/` covered (`app.py` is not measured)
 - **Platforms:** linux/amd64, linux/arm64 (image); the compose binary also supports armv7
 - **Image size:** about 370 MB (amd64)
 - **Vendored assets:** about 700 KB (Alpine.js, Chart.js, Tailwind, js-yaml)

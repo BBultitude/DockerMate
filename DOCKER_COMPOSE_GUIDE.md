@@ -31,10 +31,10 @@ Open `https://<host>:5000`, accept the certificate warning once, and create the 
 
 ### Use the published image instead of building
 
-The Image workflow publishes `ghcr.io/bbultitude/dockermate` (`:edge` follows `master`, `:X.Y.Z` are releases). Replace the `build: .` and `image:` lines in `docker-compose.yml` with:
+The Image workflow publishes `ghcr.io/bbultitude/dockermate` (`:X.Y.Z` are releases, `:latest` is the newest stable one, `:edge` follows `master`). Pin the version you want and change it when you upgrade. Replace the `build: .` and `image:` lines in `docker-compose.yml` with:
 
 ```yaml
-    image: ghcr.io/bbultitude/dockermate:edge
+    image: ghcr.io/bbultitude/dockermate:1.0.0
 ```
 
 then `docker compose pull && docker compose up -d`.

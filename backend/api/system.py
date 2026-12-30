@@ -50,7 +50,7 @@ def get_system_info():
     {
         "success": true,
         "data": {
-            "dockermate_version": "1.0.0-RC1",
+            "dockermate_version": "1.0.0",
             "python_version": "3.11.2",
             "database": "SQLite",
             "authentication": "Enabled (bcrypt + sessions)",

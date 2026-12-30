@@ -1,7 +1,7 @@
 # DockerMate - Project Status
 
 **Last Updated:** December 30, 2026
-**Version:** v1.0.0-RC3 (Release Candidate 3)
+**Version:** v1.0.0
 **Design authority:** [DESIGN-v3.md](DESIGN-v3.md) (v1 and v2 are history)
 **Phase:** v3 rewrite complete and verified; first GHCR release pending
 
@@ -27,7 +27,8 @@ Since then the dependencies and Python were brought up to date (Python 3.15, all
 | Dependencies | Python 3.15 (`python:3.15-slim-trixie`), all runtime dependencies at latest, bcrypt 5 fix, requirements split into runtime and dev | Done |
 | Stack migration | Import with `.env` and pre-deploy report; Adopt from a running project; verified that rebuilds keep stacks | Done |
 | Pipeline | CI (pytest, pip-audit), image workflow (Trivy gate, amd64+arm64 push to GHCR), Dependabot | Written, not yet run on GitHub |
-| Release | Tag `v1.0.0-RC3` | Pending |
+| Phone UI | Every page has a phone layout; shared dialog handling (UI-012) | Done |
+| Release | Tag `v1.0.0` (publishes `:1.0.0` and `:latest`) | After the Pi test |
 
 ---
 
@@ -50,8 +51,8 @@ Since then the dependencies and Python were brought up to date (Python 3.15, all
 
 | Check | Result |
 |---|---|
-| Unit tests | 415 passed (Python 3.15, latest dependencies) |
-| Coverage | 60% of `backend/` (`app.py` is not measured) |
+| Unit tests | 440 passed (Python 3.15, latest dependencies) |
+| Coverage | 62% of `backend/` (`app.py` is not measured) |
 | `pip-audit -r requirements.txt` | No known vulnerabilities |
 | Trivy (CRITICAL, fixable) on the built image | Clean |
 | Image build | Starts healthy; migrations apply to a fresh database on SQLAlchemy 2.1; compose 5.8.1 is in the image |
@@ -76,13 +77,14 @@ Not yet checked: the GitHub workflows themselves (setup-python on 3.15, the arm6
 ## Next steps
 
 1. Merge, then run the Image workflow once and fix anything it finds (Improvements OPS-003).
-2. Tag `v1.0.0-RC3` to publish the first image (OPS-001).
-3. Raspberry Pi healthcheck defaults (OPS-004 / DEPLOY-002) and the modal accessibility fix (DEBT-C / UI-012).
-4. Decide whether to keep health history charts (DEBT-B).
+2. Test on the Raspberry Pi, including the phone layout on a real phone.
+3. Tag `v1.0.0` to publish the first image (OPS-001). From then on the install docs pin `:X.Y.Z`.
+4. Raspberry Pi healthcheck defaults (OPS-004 / DEPLOY-002).
+5. Decide whether to keep health history charts (DEBT-B).
 
 ### Release criteria for 1.0.0
-- RC3 image published and run for a week on the Pi without a manual restart.
-- ISSUES.md has no Medium items left that affect daily use (UI-012, DEPLOY-002).
+- The image is published and has run for a week on the Pi without a manual restart.
+- ISSUES.md has no Medium items left that affect daily use (DEPLOY-002).
 - README install steps verified on a clean machine.
 
 ---

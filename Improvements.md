@@ -3,7 +3,7 @@
 ## PURPOSE
 Live backlog of planned improvements for DockerMate, aligned with [DESIGN-v3.md](DESIGN-v3.md). Open defects are in [ISSUES.md](ISSUES.md). The long Feb 2026 history (sprint narratives, decision log, completed-item write-ups, superseded v2 items) is in [docs/archive/Improvements-history.md](docs/archive/Improvements-history.md).
 
-**Version:** v1.0.0-RC3 | **Last reviewed:** December 30, 2026
+**Version:** v1.0.0 | **Last reviewed:** December 30, 2026
 
 ## CATEGORIES
 - **FEAT**: new functionality
@@ -56,7 +56,7 @@ Priority: High / Medium / Low. Effort is a rough guess.
 ### OPS (new)
 | ID | Item | Priority | Notes |
 |---|---|---|---|
-| OPS-001 | First image release | High | Merge to `master`, then `git tag v1.0.0-RC3 && git push origin v1.0.0-RC3`. The Image workflow publishes `ghcr.io/bbultitude/dockermate:1.0.0-RC3` (pre-release tags do not move `:latest`). Set the GHCR package to Public if others should pull without logging in. |
+| OPS-001 | First image release | High | Merge to `master`, then `git tag v1.0.0 && git push origin v1.0.0`. The Image workflow publishes `ghcr.io/bbultitude/dockermate:1.0.0` and moves `:latest` (pre-release tags such as `-rc1` never move it). After that the install docs pin `:X.Y.Z`: bump `VERSION` and the docs together for each release. Set the GHCR package to Public if others should pull without logging in. |
 | OPS-002 | Watch Python 3.15 and dependency updates | Medium | The image is on `python:3.15-slim-trixie`. Dependabot raises pip, Actions and base-image updates weekly; a new dependency without a 3.15 wheel (and no compiler in the image) will fail the build. Fix: pin back one version or add a build stage. |
 | OPS-003 | Run the GitHub workflows once and fix anything they find | High | Setup-python on 3.15, the arm64 QEMU build and the Trivy gate have only been tried locally (Trivy on amd64). |
 | OPS-004 | Slower healthcheck defaults for Raspberry Pi | Medium | See ISSUES DEPLOY-002. |
@@ -98,4 +98,4 @@ Anything that mirrored Docker in SQLite (container/network/volume/image/stack ta
 - **Not accepted** (README): enterprise features (LDAP, SAML, RBAC, multi-user), dependencies that break offline use, features that do not work on a Raspberry Pi.
 - **Ownership:** this file was last edited directly (Dec 2026) at the project owner's request; earlier it was maintained in Claude Projects, so re-sync there if you keep both.
 - **Housekeeping for the process docs** (not edited here): `CLAUDE.md` and `Handoff.md` scan for `Design-v*.md`, but the files are named `DESIGN-v*.md`; on a case-sensitive filesystem the session-start scan finds nothing. Change the pattern to `DESIGN-v*.md`.
-- **Version history before RC3** is in [docs/archive/Improvements-history.md](docs/archive/Improvements-history.md).
+- **Version history before 1.0.0** is in [docs/archive/Improvements-history.md](docs/archive/Improvements-history.md).

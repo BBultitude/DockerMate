@@ -32,7 +32,7 @@ version: '3.8'
 
 services:
   dockermate:
-    image: ghcr.io/bbultitude/dockermate:edge
+    image: ghcr.io/bbultitude/dockermate:1.0.0
     volumes:
       # Custom data directory
       - /mnt/nas/dockermate:/app/data
@@ -56,7 +56,7 @@ docker run -d \
   -v /var/run/docker.sock:/var/run/docker.sock:ro \
   -v /mnt/nas/dockermate:/app/data \
   -e DOCKERMATE_DATA_DIR=/app/data \
-  ghcr.io/bbultitude/dockermate:edge
+  ghcr.io/bbultitude/dockermate:1.0.0
 ```
 
 ## Advanced: Custom Paths for Each Component

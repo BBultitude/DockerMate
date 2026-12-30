@@ -1,6 +1,6 @@
 # DockerMate - Issues Tracker
 
-**Version:** v1.0.0-RC3
+**Version:** v1.0.0
 **Last Updated:** December 30, 2026
 **Status:** No blockers for 1.0.0. Open items are minor polish and hardening.
 
@@ -121,7 +121,7 @@ These came from the Feb 2026 audit and were not re-proven this round. They stay 
 
 ---
 
-## Resolved in this release (RC3)
+## Resolved in this release (1.0.0)
 
 | ID | What |
 |---|---|
@@ -146,7 +146,7 @@ These came from the Feb 2026 audit and were not re-proven this round. They stay 
 | CONT-001 | A managed container built from `:latest` stayed on the old image after the tag moved on (for example after pulling it from the Images page), with no sign anywhere. The container list now compares the container's image with what its tag points to and shows NEWER IMAGE READY with the existing ⬆ Update button (it recreates the container). A registry-side update still shows UPDATE AVAILABLE. |
 | VOL-004 | "Where is this data?" in the volume Details: host path with the `sudo ls -la` command, and a read-only **Look inside** (helper container, volume mounted `:ro`, no network) that lists size, file count, the top two folder levels, what the data looks like (PostgreSQL, MySQL/MariaDB, Redis, MongoDB, SQLite) and containers created at about the same time. Docker does not record which container last used a volume, so those are hints only. |
 
-Earlier resolved items (Sprints 1-5, RC1, RC2) are in [docs/archive/ISSUES-history.md](docs/archive/ISSUES-history.md).
+Earlier resolved items (Sprints 1-5, RC1, RC2; RC3 items are in the table above) are in [docs/archive/ISSUES-history.md](docs/archive/ISSUES-history.md).
 
 ---
 

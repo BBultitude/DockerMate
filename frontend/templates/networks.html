@@ -162,7 +162,9 @@
                         </div>
 
                         <!-- How this network could be created from the command line (non-default networks only) -->
-                        {% with cli_op='network.create', cli_params="selectedNetwork && selectedNetwork.docker_cli_create ? { name: selectedNetwork.name, driver: selectedNetwork.driver, subnet: selectedNetwork.subnet, gateway: selectedNetwork.gateway } : null", cli_class='bg-slate-700 rounded p-3 mb-4' %}{% include 'components/cli_panel.html' %}{% endwith %}
+                        <div x-show="selectedNetwork && selectedNetwork.docker_cli_create">
+                          {% with cli_op='network.create', cli_params="selectedNetwork && selectedNetwork.docker_cli_create ? { name: selectedNetwork.name, driver: selectedNetwork.driver, subnet: selectedNetwork.subnet, gateway: selectedNetwork.gateway } : null", cli_class='bg-slate-700 rounded p-3 mb-4' %}{% include 'components/cli_panel.html' %}{% endwith %}
+                        </div>
 
                         <!-- IP Utilisation bar (only when ipAllocations loaded for this network) -->
                         <div x-show="ipAllocations && ipAllocations.network_id === network.network_id">
