@@ -237,9 +237,13 @@
                 max-height: 90dvh; overflow-y: auto; overscroll-behavior: contain;
                 border-radius: 1rem 1rem 0 0 !important;
             }
+            .fixed.inset-0.items-center.justify-center > div:not(.absolute) button { min-width: 44px; }
             .fixed.inset-0.items-center.justify-center > div:not(.absolute) button,
             .fixed.inset-0.items-center.justify-center > div:not(.absolute) select,
             .fixed.inset-0.items-center.justify-center > div:not(.absolute) input:not([type=checkbox]):not([type=radio]):not([type=range]) { min-height: 44px; }
+            /* Checkboxes: a 44px row, the whole label is the tap target */
+            label:has(> input[type=checkbox]) { display: flex; align-items: center; gap: 0.5rem; min-height: 44px; }
+            input[type=checkbox] { width: 1.25rem; height: 1.25rem; flex-shrink: 0; }
             /* Big task views (details, logs, forms) go full screen on phones */
             .fixed.inset-0.items-center.justify-center > div.sheet-full:not(.absolute) {
                 height: 100dvh; max-height: 100dvh !important; border-radius: 0 !important;
@@ -248,6 +252,8 @@
 
         /* Tab bar shell (below lg = 1024px): bottom toasts must clear the tab bar and the command strip */
         @media (max-width: 1023px) {
+            /* Form fields are at least 44px tall wherever they are */
+            input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=hidden]), select { min-height: 44px; }
             .fixed.bottom-4.right-4, .fixed.bottom-6.right-6 {
                 bottom: calc(8rem + env(safe-area-inset-bottom)) !important;
             }
@@ -320,5 +326,66 @@
     </div>
     
     {% block extra_scripts %}{% endblock %}
+
+    <!-- Dialog behaviour for every modal overlay: role, focus in, Tab trapped, Esc closes, focus back to the opener -->
+    <script>
+    (function () {
+        const SEL = '.fixed.inset-0.items-center.justify-center';
+        const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+        const open = new Map();  // overlay -> the element that had focus when it opened
+        const shown = el => getComputedStyle(el).display !== 'none' && el.getClientRects().length > 0;
+        const inside = el => [...el.querySelectorAll(FOCUSABLE)].filter(e => e.getClientRects().length > 0);
+        const confirmPending = () => !!(window.Alpine && Alpine.store('cli') && Alpine.store('cli').pending);
+        const top = () => [...open.keys()].pop();
+        // What the user last used outside any dialog: where focus returns when the dialog closes
+        let trigger = null;
+        const outside = t => t && t.closest && !t.closest(SEL);
+        document.addEventListener('click', e => { const t = e.target.closest && e.target.closest('button,a,select,input'); if (outside(t)) trigger = t; }, true);
+        document.addEventListener('focusin', e => { if (outside(e.target)) trigger = e.target; }, true);
+
+        function sync() {
+            document.querySelectorAll(SEL).forEach(el => {
+                if (!el.dataset.dlg && (el.matches('[role=dialog]') || el.querySelector('[role=dialog]'))) return;  // handled elsewhere (command confirm, More sheet)
+                const vis = shown(el);
+                if (vis && !open.has(el)) {
+                    open.set(el, trigger || document.activeElement);
+                    const panel = el.firstElementChild;
+                    const heading = el.querySelector('h1,h2,h3');
+                    el.dataset.dlg = '1';
+                    el.setAttribute('role', 'dialog');
+                    el.setAttribute('aria-modal', 'true');
+                    if (heading) el.setAttribute('aria-label', heading.textContent.trim());
+                    const first = panel && (panel.querySelector('input:not([type=hidden]):not([type=checkbox]),select,textarea') || inside(panel)[0]);
+                    if (first) setTimeout(() => first.focus({ preventScroll: true }), 50);
+                } else if (!vis && open.has(el)) {
+                    const opener = open.get(el);
+                    open.delete(el);
+                    if (opener && document.contains(opener) && (document.activeElement === document.body || el.contains(document.activeElement))) opener.focus({ preventScroll: true });
+                }
+            });
+        }
+        new MutationObserver(sync).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['style', 'class'] });
+
+        document.addEventListener('keydown', e => {
+            const el = top();
+            if (!el || confirmPending()) return;
+            if (e.key === 'Escape') {
+                el.dispatchEvent(new MouseEvent('click', { bubbles: true }));  // most overlays close on a click on the backdrop itself
+                setTimeout(() => {
+                    if (!shown(el)) return;
+                    const close = [...el.querySelectorAll('button:not([disabled])')].find(b => /^(cancel|close|done|ok|×|✕)$/i.test(b.textContent.trim()) || /close|cancel/i.test(b.getAttribute('aria-label') || ''));
+                    if (close) close.click();
+                }, 0);
+            } else if (e.key === 'Tab') {
+                const items = inside(el);
+                if (!items.length) return;
+                const firstItem = items[0], lastItem = items[items.length - 1];
+                if (!el.contains(document.activeElement)) { e.preventDefault(); firstItem.focus(); }
+                else if (e.shiftKey && document.activeElement === firstItem) { e.preventDefault(); lastItem.focus(); }
+                else if (!e.shiftKey && document.activeElement === lastItem) { e.preventDefault(); firstItem.focus(); }
+            }
+        });
+    })();
+    </script>
 </body>
 </html>

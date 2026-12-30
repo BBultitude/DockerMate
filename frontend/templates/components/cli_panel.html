@@ -16,7 +16,7 @@
     <div class="flex items-center justify-between mb-2">
         <p class="text-sm text-slate-400">{{ cli_title|default('Docker CLI Equivalent') }}</p>
         <button type="button" x-show="text" @click="$store.cli.copy(text, '{{ cli_op }}')"
-                class="text-xs text-blue-400 hover:text-blue-300">Copy</button>
+                class="text-xs text-blue-400 hover:text-blue-300 min-h-[44px] lg:min-h-0 px-3 lg:px-0 -my-2 lg:my-0">Copy</button>
     </div>
     <pre class="bg-slate-900 rounded p-3 text-xs text-green-400 font-mono whitespace-pre-wrap break-all"
          x-text="text || '…'"></pre>

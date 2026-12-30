@@ -22,25 +22,25 @@
 
     <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <!-- Header -->
-        <div class="flex justify-between items-center mb-8">
+        <div class="flex flex-col lg:flex-row lg:justify-between lg:items-center gap-4 mb-6 lg:mb-8">
             <div>
-                <h2 class="text-3xl font-bold text-white">Docker Volumes</h2>
-                <p class="text-slate-400 mt-1">Manage persistent data storage for containers</p>
+                <h2 class="hidden lg:block text-3xl font-bold text-white">Docker Volumes</h2>
+                <p class="hidden lg:block text-slate-400 mt-1">Manage persistent data storage for containers</p>
             </div>
-            <div class="flex gap-3">
+            <div class="grid grid-cols-2 lg:flex gap-3">
                 <button @click="confirmPrune()"
-                        class="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-md transition">
+                        class="min-h-[48px] lg:min-h-0 px-3 lg:px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-md transition">
                     🧹 Prune Unused
                 </button>
                 <button @click="showCreateModal()"
-                        class="px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-md transition">
+                        class="min-h-[48px] lg:min-h-0 px-3 lg:px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-md transition">
                     ➕ Create Volume
                 </button>
             </div>
         </div>
 
         <!-- Stats -->
-        <div class="grid grid-cols-1 md:grid-cols-4 gap-6 mb-6">
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-3 lg:gap-6 mb-6">
             <div class="bg-slate-800 p-4 rounded-lg border border-slate-700">
                 <p class="text-slate-400 text-sm">Total Volumes</p>
                 <p class="text-2xl font-bold text-white mt-1" x-text="volumes.length"></p>
@@ -60,28 +60,28 @@
         </div>
 
         <!-- Filters -->
-        <div x-show="!loading && volumes.length > 0" class="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
+        <div x-show="!loading && volumes.length > 0" class="grid grid-cols-2 md:grid-cols-4 gap-3 lg:gap-4 mb-6">
             <input type="text"
                    aria-label="Search volumes"
                    x-model="filters.search"
                    placeholder="Search volumes..."
-                   class="px-3 py-2 bg-slate-800 border border-slate-600 rounded text-white placeholder-slate-500 focus:outline-none focus:border-purple-500">
+                   class="col-span-2 md:col-span-1 min-h-[44px] lg:min-h-0 px-3 py-2 bg-slate-800 border border-slate-600 rounded text-white placeholder-slate-500 focus:outline-none focus:border-purple-500">
             <select aria-label="Filter by driver"
                     x-model="filters.driver"
-                    class="px-3 py-2 bg-slate-800 border border-slate-600 rounded text-white focus:outline-none focus:border-purple-500">
+                    class="min-h-[44px] lg:min-h-0 px-3 py-2 bg-slate-800 border border-slate-600 rounded text-white focus:outline-none focus:border-purple-500">
                 <option value="all">All Drivers</option>
                 <option value="local">Local</option>
             </select>
             <select aria-label="Filter by status"
                     x-model="filters.status"
-                    class="px-3 py-2 bg-slate-800 border border-slate-600 rounded text-white focus:outline-none focus:border-purple-500">
+                    class="min-h-[44px] lg:min-h-0 px-3 py-2 bg-slate-800 border border-slate-600 rounded text-white focus:outline-none focus:border-purple-500">
                 <option value="all">All Volumes</option>
                 <option value="in-use">In Use</option>
                 <option value="unused">Unused</option>
             </select>
             <select aria-label="Filter by managed status"
                     x-model="filters.managed"
-                    class="px-3 py-2 bg-slate-800 border border-slate-600 rounded text-white focus:outline-none focus:border-purple-500">
+                    class="col-span-2 md:col-span-1 min-h-[44px] lg:min-h-0 px-3 py-2 bg-slate-800 border border-slate-600 rounded text-white focus:outline-none focus:border-purple-500">
                 <option value="all">All</option>
                 <option value="managed">Managed</option>
                 <option value="external">External</option>
@@ -115,9 +115,9 @@
             <template x-for="volume in filteredVolumes" :key="volume.id">
                 <div class="bg-slate-800 rounded-lg border border-slate-700 p-4 hover:bg-slate-750 transition">
                     <!-- Volume Name + Badges -->
-                    <div class="flex items-start justify-between mb-3">
+                    <div class="flex flex-col lg:flex-row lg:items-start lg:justify-between mb-3 gap-2">
                         <h3 class="text-lg font-semibold text-slate-100 font-mono break-all flex-1" x-text="volume.name">Volume</h3>
-                        <div class="flex flex-col gap-1 ml-2">
+                        <div class="flex flex-row flex-wrap lg:flex-col gap-1 lg:ml-2">
                             <span x-show="volume.managed"
                                   class="px-2 py-1 bg-green-600 text-white text-xs rounded whitespace-nowrap">
                                 MANAGED
@@ -165,24 +165,24 @@
                     </div>
 
                     <!-- Action Buttons -->
-                    <div class="flex flex-wrap gap-2">
+                    <div class="grid grid-cols-3 lg:flex lg:flex-wrap gap-2">
                         <button @click="showDetails(volume)"
-                                class="px-3 py-1 bg-slate-700 hover:bg-slate-600 text-white text-sm rounded transition">
+                                class="min-h-[44px] lg:min-h-0 px-3 py-1 bg-slate-700 hover:bg-slate-600 text-white text-sm rounded transition">
                             Details
                         </button>
                         <button x-show="!volume.managed"
                                 @click="adoptVolume(volume)"
-                                class="px-3 py-1 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded transition">
+                                class="min-h-[44px] lg:min-h-0 px-3 py-1 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded transition">
                             Adopt
                         </button>
                         <button x-show="volume.managed"
                                 @click="releaseVolume(volume)"
-                                class="px-3 py-1 bg-slate-600 hover:bg-slate-500 text-white text-sm rounded transition">
+                                class="min-h-[44px] lg:min-h-0 px-3 py-1 bg-slate-600 hover:bg-slate-500 text-white text-sm rounded transition">
                             Release
                         </button>
                         <button @click="confirmDelete(volume)"
                                 :disabled="volume.containers_using > 0"
-                                class="px-3 py-1 bg-red-600 hover:bg-red-500 disabled:bg-red-400 disabled:cursor-not-allowed text-white text-sm rounded transition"
+                                class="min-h-[44px] lg:min-h-0 px-3 py-1 bg-red-600 hover:bg-red-500 disabled:bg-red-400 disabled:cursor-not-allowed text-white text-sm rounded transition"
                                 :title="volume.containers_using > 0 ? 'Cannot delete volume in use' : ''">
                             Delete
                         </button>
@@ -305,7 +305,7 @@
          x-cloak
          class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50"
          @click.self="detailsModal.show = false">
-        <div class="bg-slate-800 rounded-lg border border-slate-700 p-6 max-w-2xl w-full mx-4 max-h-[90vh] overflow-y-auto">
+        <div class="sheet-full bg-slate-800 rounded-lg border border-slate-700 p-6 max-w-2xl w-full mx-4 max-h-[90vh] overflow-y-auto">
             <h3 class="text-xl font-semibold text-white mb-4">Volume Details</h3>
 
             <div x-show="detailsModal.volume" class="space-y-4">

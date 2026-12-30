@@ -23,7 +23,7 @@
 
     <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <!-- Page Header -->
-        <div class="mb-6">
+        <div class="hidden lg:block mb-6">
             <h1 class="text-3xl font-bold text-slate-100 mb-2">Docker Run → Compose Converter</h1>
             <p class="text-slate-400">Convert docker run commands to docker-compose.yml format</p>
         </div>
@@ -31,7 +31,7 @@
         <!-- Converter Form -->
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <!-- Input Section -->
-            <div class="bg-slate-800 rounded-lg p-6 border border-slate-700">
+            <div class="bg-slate-800 rounded-lg p-4 lg:p-6 border border-slate-700">
                 <h2 class="text-xl font-semibold text-white mb-4">Input</h2>
 
                 <!-- Service Name -->
@@ -50,20 +50,20 @@
                     <textarea id="converter-docker-run" x-model="dockerRunCommand"
                               rows="8"
                               placeholder="docker run -d -p 8080:80 --name web nginx:alpine"
-                              class="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 font-mono text-sm"></textarea>
+                              class="w-full h-40 lg:h-auto px-3 py-2 bg-slate-700 border border-slate-600 rounded text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 font-mono text-sm"></textarea>
                 </div>
 
                 <!-- Examples -->
                 <div class="mb-4">
                     <p class="block text-slate-300 text-sm font-medium mb-2">Examples:</p>
                     <div class="space-y-2">
-                        <button @click="loadExample(1)" class="w-full text-left px-3 py-2 bg-slate-700 hover:bg-slate-600 rounded text-sm text-slate-300 transition">
+                        <button @click="loadExample(1)" class="w-full text-left min-h-[44px] lg:min-h-0 px-3 py-2 bg-slate-700 hover:bg-slate-600 rounded text-sm text-slate-300 transition">
                             Nginx web server
                         </button>
-                        <button @click="loadExample(2)" class="w-full text-left px-3 py-2 bg-slate-700 hover:bg-slate-600 rounded text-sm text-slate-300 transition">
+                        <button @click="loadExample(2)" class="w-full text-left min-h-[44px] lg:min-h-0 px-3 py-2 bg-slate-700 hover:bg-slate-600 rounded text-sm text-slate-300 transition">
                             PostgreSQL database
                         </button>
-                        <button @click="loadExample(3)" class="w-full text-left px-3 py-2 bg-slate-700 hover:bg-slate-600 rounded text-sm text-slate-300 transition">
+                        <button @click="loadExample(3)" class="w-full text-left min-h-[44px] lg:min-h-0 px-3 py-2 bg-slate-700 hover:bg-slate-600 rounded text-sm text-slate-300 transition">
                             Redis with volume
                         </button>
                     </div>
@@ -79,12 +79,12 @@
             </div>
 
             <!-- Output Section -->
-            <div class="bg-slate-800 rounded-lg p-6 border border-slate-700">
+            <div x-ref="output" class="bg-slate-800 rounded-lg p-4 lg:p-6 border border-slate-700 scroll-mt-16">
                 <div class="flex justify-between items-center mb-4">
                     <h2 class="text-xl font-semibold text-white">Output</h2>
                     <button x-show="composeYaml"
                             @click="copyToClipboard()"
-                            class="px-3 py-1 bg-slate-700 hover:bg-slate-600 text-white rounded text-sm transition">
+                            class="min-h-[44px] lg:min-h-0 px-3 py-1 bg-slate-700 hover:bg-slate-600 text-white rounded text-sm transition">
                         📋 Copy
                     </button>
                 </div>
@@ -120,11 +120,11 @@
                 <!-- Actions -->
                 <div x-show="composeYaml" class="mt-4 space-y-2">
                     <button @click="createStack()"
-                            class="w-full px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded transition font-medium">
+                            class="w-full min-h-[48px] lg:min-h-0 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded transition font-medium">
                         📦 Create Stack from This Compose
                     </button>
                     <button @click="downloadYaml()"
-                            class="w-full px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded transition font-medium">
+                            class="w-full min-h-[48px] lg:min-h-0 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded transition font-medium">
                         💾 Download docker-compose.yml
                     </button>
                 </div>
@@ -132,7 +132,7 @@
         </div>
 
         <!-- Info Section -->
-        <div class="mt-8 bg-slate-800 rounded-lg p-6 border border-slate-700">
+        <div class="mt-8 bg-slate-800 rounded-lg p-4 lg:p-6 border border-slate-700">
             <h3 class="text-lg font-semibold text-white mb-3">Supported Flags</h3>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
                 <div>
@@ -174,6 +174,13 @@ function converterComponent() {
         loading: false,
         toast: { show: false, type: 'success', message: '' },
 
+        showOutput() {
+            // On a phone the output card is below the input, out of sight: bring it into view
+            if (window.matchMedia('(max-width: 1023px)').matches && this.$refs.output) {
+                this.$nextTick(() => this.$refs.output.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+            }
+        },
+
         async convert() {
             this.loading = true;
             this.error = null;
@@ -205,6 +212,7 @@ function converterComponent() {
                 } else {
                     this.error = data.error || 'Conversion failed';
                 }
+                this.showOutput();
             } catch (error) {
                 console.error('convertCommand:', error);
                 this.error = 'Failed to convert command';

@@ -44,6 +44,12 @@ Cards with status badges; top navigation; modal (overlay + panel); toast; confir
 - **Status chips:** a row of pill buttons (`All n`, `Running n`, `Stopped n`, `Updates n`) that sets the list filter; selected = `bg-blue-600`, others `bg-slate-800` with a border; `aria-pressed` on each.
 - **Card actions on phones:** at most the 2-3 actions used most (Start/Stop/Restart, Update) as 48 px buttons, plus a `⋯` button that opens one shared actions sheet; every row in the sheet calls the same handler as the desktop button. Desktop keeps the full button row (`hidden lg:flex`).
 - **Phone-first ordering:** status first (health card, warnings), detail later. Use `flex flex-col` with `order-*` below `lg` and `lg:block` on desktop.
+- **Dialogs:** every overlay (`.fixed.inset-0.items-center.justify-center`) is handled by one script in `base.html`: it gets `role="dialog"`, focus moves in, Tab stays inside, Esc closes it (a click on its backdrop, else its Cancel/Close button) and focus returns to the control that opened it. Overlays that already have `role=dialog` (command confirm, More sheet) are left alone. Do not add per-modal Esc/focus code.
+- **Checkboxes and fields:** below `md` a label that wraps a checkbox is a 44 px flex row; below `lg` every text input and select is at least 44 px tall; sheet buttons are at least 44 x 44.
+- **Wrapping button groups:** page-level filters are `flex flex-wrap` chip rows with `aria-pressed`, never a non-wrapping row (this is what made Images and Networks scroll sideways). Card action rows are `grid grid-cols-N` on phones and `lg:flex` on desktop.
+- **Result below the fold:** when a phone form produces its output underneath (Converter), scroll the output card into view (`matchMedia('(max-width: 1023px)')`).
+- **Healthy rows stay small:** a health domain with no warnings is one compact row on phones; only warnings and errors get a full card.
+- **Wide content scrolls inside its card** (topology map, YAML, logs), never the page.
 - **Stacking:** tab bar `z-30`, top bar `z-30`, command strip `z-40` (sits above the tab bar), modals `z-40`/`z-50`, toasts `z-50`. Bottom toasts are lifted above the tab bar and strip.
 - **Safe area:** `viewport-fit=cover`; bars add `env(safe-area-inset-*)`.
 - **No sideways scroll:** `scrollWidth <= innerWidth` on every page; long names truncate or wrap.

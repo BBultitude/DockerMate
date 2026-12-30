@@ -7,15 +7,15 @@
 
     <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <!-- Header -->
-        <div class="flex justify-between items-center mb-8">
+        <div class="flex flex-col lg:flex-row lg:justify-between lg:items-center gap-4 mb-6 lg:mb-8">
             <div>
-                <h2 class="text-3xl font-bold text-white">Networks</h2>
-                <p class="text-slate-400 mt-1">Manage Docker networks and IP address allocation</p>
+                <h2 class="hidden lg:block text-3xl font-bold text-white">Networks</h2>
+                <p class="hidden lg:block text-slate-400 mt-1">Manage Docker networks and IP address allocation</p>
             </div>
-            <div class="flex gap-2">
+            <div class="grid grid-cols-2 lg:flex gap-2">
                 <button @click="fetchDocs()"
                         :disabled="docsLoading"
-                        class="px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-md transition disabled:opacity-50 disabled:cursor-not-allowed">
+                        class="min-h-[48px] lg:min-h-0 px-3 lg:px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-md transition disabled:opacity-50 disabled:cursor-not-allowed">
                     <span x-show="!docsLoading">📄 Generate Docs</span>
                     <span x-show="docsLoading" class="flex items-center">
                         <svg class="animate-spin h-4 w-4 mr-2" viewBox="0 0 24 24">
@@ -26,37 +26,37 @@
                     </span>
                 </button>
                 <button @click="showCreateModal = true"
-                        class="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-md transition">
+                        class="min-h-[48px] lg:min-h-0 px-3 lg:px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-md transition">
                     + Create Network
                 </button>
             </div>
         </div>
 
         <!-- View Toggle -->
-        <div class="flex gap-1 mb-6">
+        <div class="flex gap-2 lg:gap-1 mb-6">
             <button @click="viewMode = 'list'"
-                    class="px-3 py-1.5 rounded text-sm transition"
+                    class="min-h-[44px] lg:min-h-0 px-4 lg:px-3 py-1.5 rounded text-sm transition"
                     :class="viewMode === 'list' ? 'bg-purple-600 text-white' : 'bg-slate-700 text-slate-300 hover:bg-slate-600'">
                 List
             </button>
             <button @click="switchToTopology()"
-                    class="px-3 py-1.5 rounded text-sm transition"
+                    class="min-h-[44px] lg:min-h-0 px-4 lg:px-3 py-1.5 rounded text-sm transition"
                     :class="viewMode === 'topology' ? 'bg-purple-600 text-white' : 'bg-slate-700 text-slate-300 hover:bg-slate-600'">
                 Topology
             </button>
         </div>
 
         <!-- Stats Row -->
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-            <div class="bg-slate-800 p-4 rounded-lg border border-slate-700">
+        <div class="grid grid-cols-3 gap-2 lg:gap-4 mb-6">
+            <div class="bg-slate-800 p-3 lg:p-4 rounded-lg border border-slate-700">
                 <p class="text-slate-400 text-sm">Total Networks</p>
                 <p class="text-2xl font-bold text-white mt-1" x-text="networks.length"></p>
             </div>
-            <div class="bg-slate-800 p-4 rounded-lg border border-slate-700">
+            <div class="bg-slate-800 p-3 lg:p-4 rounded-lg border border-slate-700">
                 <p class="text-slate-400 text-sm">Managed</p>
                 <p class="text-2xl font-bold text-white mt-1" x-text="managedCount"></p>
             </div>
-            <div class="bg-slate-800 p-4 rounded-lg border border-slate-700">
+            <div class="bg-slate-800 p-3 lg:p-4 rounded-lg border border-slate-700">
                 <p class="text-slate-400 text-sm">Oversized</p>
                 <p class="text-2xl font-bold mt-1" :class="oversizedCount > 0 ? 'text-yellow-400' : 'text-white'" x-text="oversizedCount"></p>
             </div>
@@ -87,12 +87,12 @@
         <!-- Network List -->
         <div x-show="!loading && filteredNetworks.length > 0" class="space-y-4">
             <template x-for="network in filteredNetworks" :key="network.network_id">
-                <div class="bg-slate-800 rounded-lg border border-slate-700 p-5">
+                <div class="bg-slate-800 rounded-lg border border-slate-700 p-4 lg:p-5">
                     <!-- Network Header Row -->
-                    <div class="flex justify-between items-start">
-                        <div class="flex-1">
+                    <div class="flex flex-col lg:flex-row lg:justify-between lg:items-start gap-3">
+                        <div class="flex-1 min-w-0">
                             <div class="flex items-center gap-3 flex-wrap">
-                                <h3 class="text-lg font-semibold text-white font-mono" x-text="network.name">Network</h3>
+                                <h3 class="text-lg font-semibold text-white font-mono break-all" x-text="network.name">Network</h3>
                                 <!-- Managed badge -->
                                 <span x-show="network.managed"
                                       class="px-2 py-0.5 bg-green-900 text-green-300 rounded text-xs font-medium">
@@ -115,7 +115,7 @@
                                 </span>
                             </div>
                             <!-- Meta line -->
-                            <div class="mt-2 flex items-center gap-4 flex-wrap text-sm text-slate-400">
+                            <div class="mt-2 flex items-center gap-x-4 gap-y-1 flex-wrap text-sm text-slate-400 break-all">
                                 <span><span class="text-slate-500">Driver:</span> <span x-text="network.driver"></span></span>
                                 <span x-show="network.subnet"><span class="text-slate-500">Subnet:</span> <span class="font-mono" x-text="network.subnet"></span></span>
                                 <span x-show="network.gateway"><span class="text-slate-500">Gateway:</span> <span class="font-mono" x-text="network.gateway"></span></span>
@@ -126,27 +126,27 @@
                         </div>
 
                         <!-- Actions -->
-                        <div class="flex items-center gap-2 ml-4">
+                        <div class="grid grid-cols-3 lg:flex lg:items-center gap-2 lg:ml-4">
                             <button @click="selectNetwork(network)"
-                                    class="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-slate-300 rounded text-sm transition">
+                                    class="col-span-3 lg:col-auto min-h-[44px] lg:min-h-0 px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-slate-300 rounded text-sm transition">
                                 Details
                             </button>
                             <!-- Adopt — shown for unmanaged, non-default networks -->
                             <button x-show="!network.managed && network.name !== 'bridge'"
                                     @click="adoptNetwork(network)"
-                                    class="px-3 py-1.5 bg-green-900 hover:bg-green-800 text-green-300 rounded text-sm transition">
+                                    class="min-h-[44px] lg:min-h-0 px-3 py-1.5 bg-green-900 hover:bg-green-800 text-green-300 rounded text-sm transition">
                                 Adopt
                             </button>
                             <!-- Release — shown for managed, non-default networks -->
                             <button x-show="network.managed && !['bridge','host','none'].includes(network.name)"
                                     @click="releaseNetwork(network)"
-                                    class="px-3 py-1.5 bg-yellow-900 hover:bg-yellow-800 text-yellow-300 rounded text-sm transition">
+                                    class="min-h-[44px] lg:min-h-0 px-3 py-1.5 bg-yellow-900 hover:bg-yellow-800 text-yellow-300 rounded text-sm transition">
                                 Release
                             </button>
                             <!-- Delete — shown for non-default networks; backend rejects if containers attached -->
                             <button x-show="!['bridge','host','none'].includes(network.name)"
                                     @click="confirmDelete(network)"
-                                    class="px-3 py-1.5 bg-red-900 hover:bg-red-800 text-red-300 rounded text-sm transition">
+                                    class="min-h-[44px] lg:min-h-0 px-3 py-1.5 bg-red-900 hover:bg-red-800 text-red-300 rounded text-sm transition">
                                 Delete
                             </button>
                         </div>
@@ -204,22 +204,22 @@
                                 <h4 class="text-sm font-medium text-slate-300">Connected Containers</h4>
                                 <button x-show="network.name !== 'bridge'"
                                         @click="openConnectModal(network)"
-                                        class="text-xs px-2 py-0.5 bg-purple-700 hover:bg-purple-600 text-purple-200 rounded transition">
+                                        class="text-xs min-h-[44px] lg:min-h-0 px-3 lg:px-2 py-0.5 bg-purple-700 hover:bg-purple-600 text-purple-200 rounded transition">
                                     + Connect
                                 </button>
                             </div>
                             <div x-show="selectedNetwork && selectedNetwork.containers && selectedNetwork.containers.length > 0" class="space-y-1">
                                 <template x-for="c in (selectedNetwork && selectedNetwork.containers ? selectedNetwork.containers : [])" :key="c.container_id">
                                     <div class="flex items-center justify-between bg-slate-700 rounded px-3 py-1.5">
-                                        <div class="flex items-center gap-2">
-                                            <span class="text-slate-200 text-sm font-mono" x-text="c.name"></span>
+                                        <div class="flex flex-wrap items-center gap-x-2 min-w-0">
+                                            <span class="text-slate-200 text-sm font-mono break-all" x-text="c.name"></span>
                                             <span class="text-slate-500 text-xs font-mono" x-text="c.ipv4_address"></span>
                                             <span x-show="c.managed === true" class="px-1.5 py-0.5 bg-blue-900 text-blue-300 rounded text-xs">Managed</span>
                                             <span x-show="c.managed === false" class="px-1.5 py-0.5 bg-orange-900 text-orange-300 rounded text-xs">External</span>
                                         </div>
                                         <button x-show="network.name !== 'bridge'"
                                                 @click="disconnectContainer(network.network_id, c.container_id)"
-                                                class="text-red-400 hover:text-red-300 text-xs transition">Disconnect</button>
+                                                class="text-red-400 hover:text-red-300 text-xs transition min-h-[44px] lg:min-h-0 px-2">Disconnect</button>
                                     </div>
                                 </template>
                             </div>
@@ -232,7 +232,7 @@
                             <div class="flex justify-between items-center mb-2">
                                 <h4 class="text-sm font-medium text-slate-300">Reserved Ranges</h4>
                                 <button @click="showReserveModal = network.network_id"
-                                        class="text-xs px-2 py-0.5 bg-purple-700 hover:bg-purple-600 text-purple-200 rounded transition">
+                                        class="text-xs min-h-[44px] lg:min-h-0 px-3 lg:px-2 py-0.5 bg-purple-700 hover:bg-purple-600 text-purple-200 rounded transition">
                                     + Reserve
                                 </button>
                             </div>
@@ -246,7 +246,7 @@
                                             <span class="text-slate-600 text-xs ml-2" x-text="'(' + res.ips.length + ' IPs)'"></span>
                                         </div>
                                         <button @click="deleteReservation(network.network_id, res.range_name)"
-                                                class="text-red-400 hover:text-red-300 text-xs transition">Release</button>
+                                                class="text-red-400 hover:text-red-300 text-xs transition min-h-[44px] lg:min-h-0 px-2">Release</button>
                                     </div>
                                 </template>
                             </div>
@@ -277,6 +277,7 @@
                     <span x-text="topoContainerCount"></span> container(s)
                 </p>
                 <!-- SVG generated as string via x-html (Alpine x-for cannot run inside <svg>) -->
+                <p class="lg:hidden text-xs text-slate-500 mb-2">Swipe sideways to see the whole map.</p>
                 <div class="bg-slate-800 rounded-lg border border-slate-700 p-4 overflow-x-auto" x-html="topoSvgHtml"></div>
 
                 <!-- Legend -->
@@ -572,7 +573,7 @@
         <div x-show="showDocsModal"
              x-cloak
              class="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-60">
-            <div class="bg-slate-800 border border-slate-700 rounded-lg w-full max-w-3xl mx-4 shadow-xl flex flex-col" style="max-height: 85vh;">
+            <div class="sheet-full bg-slate-800 border border-slate-700 rounded-lg w-full max-w-3xl mx-4 shadow-xl flex flex-col" style="max-height: 85vh;">
                 <div class="flex justify-between items-center p-5 border-b border-slate-700">
                     <h3 class="text-lg font-semibold text-white">Network Documentation</h3>
                     <div class="flex gap-2">

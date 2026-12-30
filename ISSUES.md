@@ -30,16 +30,15 @@ healthcheck:
 
 ### UI and accessibility
 
-#### UI-017: Phone UI (in progress, phased)
-**Priority:** Medium | **Where:** `frontend/templates/*`, spec in `DESIGN.md`
-Phase 0 (done): shared shell. Below 1024 px a top bar (page title, health dot) and bottom tab bar (Home, Containers, Stacks, Images, More) replace the 1241 px wide navbar; below 768 px every modal is a bottom sheet; 16 px inputs; command strip and bottom toasts sit above the tab bar. Desktop is unchanged.
-Phase 1 (done): Containers (status chips incl. Updates, search + Filters sheet, card with Start/Stop/Restart/Update and a ⋯ actions sheet, full-screen Details/Logs/Create/Reconfigure, bulk select desktop-only), Dashboard (health first, Updates tile, counts with View all), Stacks (primary action full width, 44 px row, sheets full screen), Health (warnings before charts, resource cards). Phase 2 (next): Images, Volumes, Networks, Converter, Settings, Login/Setup.
-Known still wide on phones until Phase 2: Networks (566 px) and Images with long names. P2 from the Phase 1 pass: Health shows every healthy domain as a full card (could collapse to one line); sheets do not trap focus (UI-012); small checkboxes in forms rely on their labels for a big tap target.
-
-#### UI-012: Modals have no dialog semantics, Escape or focus handling
-**Priority:** Medium | **Where:** all modals in `frontend/templates/*.html` (the CLI confirm dialog in `base.html` is the only one that is correct)
-No `role="dialog"` / `aria-modal`, Escape does not close them, focus stays on the opener, and Tab can reach the page behind. Found in the Dec 2026 design review.
-**Fix idea:** One shared Alpine helper or component for modals (role, Escape, focus in and out, focus trap). One fix for every page.
+#### UI-017: Phone UI follow-ups (the phone UI itself is done)
+**Priority:** Low | **Where:** `frontend/templates/*`, spec in `DESIGN.md`
+All pages now have a phone layout (shell, Containers, Dashboard, Stacks, Health, Images, Networks, Volumes, Converter, Settings, Login, Setup). Open polish from the design review, none blocking:
+- **P2** Networks topology map text is about 6 px on a phone (it scrolls sideways inside its card). Idea: tap a node to open a sheet with its details, or default to the list view on phones.
+- **P2** External container cards on Containers are tall (info box + Import button); a one-line bar would fit more cards on screen.
+- **P3** Primary-action colours differ by page (blue on Containers, purple on Images/Networks/Volumes); the filter chips follow the page colour.
+- **P3** No show/hide toggle on password fields; emoji are used as icons.
+- **P3** The Images page lists one tag per image id, so extra tags (for example after `docker tag`) are not visible.
+- **Not checked on a real phone:** touch scrolling inside sheets and iOS keyboard behaviour; Pi read-only check after the next update.
 
 #### UI-013: Dashboard shows zeros and a green "Healthy" for about two seconds
 **Priority:** Low | **Where:** `frontend/templates/dashboard.html`
@@ -131,6 +130,7 @@ These came from the Feb 2026 audit and were not re-proven this round. They stay 
 | DB-001 / 002 / 003 | Ports/env JSON storage and database path issues: the mirror tables were removed. Docker is the source of truth; the path comes from `Config.DATABASE_PATH`. |
 | PERF-003 / PERF-004 | Hardware profile is detected live and cached in memory; port conflicts are checked against live Docker. |
 | SECURITY-002 | CSP, X-Frame-Options and related headers are set in `app.py`. |
+| UI-012 | Modals now get `role=dialog`, focus in, Tab trap, Esc and focus return from one shared script in `base.html`. |
 | TEST-001 | `tests/unit/test_database.py` passes (10 tests). |
 | FRONTEND-003 / API-001 / API-003 / PERF-001 | Login checks `response.ok`; request bodies are parsed inside a guard (`get_json(force=True)` is wrapped, so bad JSON gives a 400); container health polling uses exponential backoff. |
 | bcrypt 5 | Passwords over 72 bytes raised an error after the dependency bump. Both hashing and verifying now cut to 72 bytes, as bcrypt 4 did, so existing hashes still verify. |

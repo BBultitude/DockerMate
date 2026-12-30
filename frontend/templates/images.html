@@ -7,40 +7,40 @@
 
     <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <!-- Header -->
-        <div class="flex justify-between items-center mb-8">
+        <div class="flex flex-col lg:flex-row lg:justify-between lg:items-center gap-4 mb-6 lg:mb-8">
             <div>
-                <h2 class="text-3xl font-bold text-white">Docker Images</h2>
-                <p class="text-slate-400 mt-1">Manage Docker images and check for updates</p>
+                <h2 class="hidden lg:block text-3xl font-bold text-white">Docker Images</h2>
+                <p class="hidden lg:block text-slate-400 mt-1">Manage Docker images and check for updates</p>
                 <p class="text-slate-500 text-sm mt-1">
                     Last update check:
                     <span x-text="lastChecked ? formatDate(lastChecked) : 'not yet (it runs automatically every 6 hours)'"></span>
                 </p>
             </div>
-            <div class="flex gap-3">
+            <div class="grid grid-cols-2 lg:flex gap-3">
                 <button @click="checkForUpdates()"
                         :disabled="loading"
-                        class="px-4 py-2 bg-purple-600 hover:bg-purple-700 disabled:bg-purple-400 text-white rounded-md transition">
+                        class="min-h-[48px] lg:min-h-0 px-3 lg:px-4 py-2 bg-purple-600 hover:bg-purple-700 disabled:bg-purple-400 text-white rounded-md transition">
                     🔄 Check for Updates
                 </button>
                 <button @click="showPullModal = true"
-                        class="px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-md transition">
+                        class="min-h-[48px] lg:min-h-0 px-3 lg:px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-md transition">
                     ⬇️ Pull Image
                 </button>
             </div>
         </div>
 
         <!-- Stats -->
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6">
-            <div class="bg-slate-800 p-4 rounded-lg border border-slate-700">
+        <div class="grid grid-cols-3 gap-2 lg:gap-6 mb-6">
+            <div class="bg-slate-800 p-3 lg:p-4 rounded-lg border border-slate-700">
                 <p class="text-slate-400 text-sm">Total Images</p>
                 <p class="text-2xl font-bold text-white mt-1" x-text="images.length"></p>
             </div>
-            <div class="bg-slate-800 p-4 rounded-lg border border-slate-700">
+            <div class="bg-slate-800 p-3 lg:p-4 rounded-lg border border-slate-700">
                 <p class="text-slate-400 text-sm">Total Size</p>
                 <p class="text-2xl font-bold text-white mt-1" x-text="formatTotalSize()"></p>
             </div>
-            <div class="bg-slate-800 p-4 rounded-lg border border-slate-700">
-                <p class="text-slate-400 text-sm">Updates Available</p>
+            <div class="bg-slate-800 p-3 lg:p-4 rounded-lg border border-slate-700">
+                <p class="text-slate-400 text-sm">Updates<span class="hidden lg:inline"> Available</span></p>
                 <p class="text-2xl font-bold text-white mt-1" x-text="updatesCount"></p>
             </div>
         </div>
@@ -51,25 +51,25 @@
                    aria-label="Search images"
                    x-model="searchTerm"
                    placeholder="Search images…"
-                   class="flex-1 px-3 py-2 bg-slate-800 border border-slate-600 rounded text-white placeholder-slate-500 focus:outline-none focus:border-purple-500">
-            <div class="flex gap-1">
-                <button @click="imageFilter = 'all'"
-                        class="px-3 py-1.5 rounded text-sm transition"
+                   class="flex-1 min-h-[44px] lg:min-h-0 px-3 py-2 bg-slate-800 border border-slate-600 rounded text-white placeholder-slate-500 focus:outline-none focus:border-purple-500">
+            <div class="flex flex-wrap gap-2 lg:gap-1">
+                <button @click="imageFilter = 'all'" :aria-pressed="imageFilter === 'all'"
+                        class="min-h-[44px] lg:min-h-0 px-3 py-1.5 rounded text-sm transition"
                         :class="imageFilter === 'all' ? 'bg-purple-600 text-white' : 'bg-slate-700 text-slate-300 hover:bg-slate-600'">
                     All
                 </button>
-                <button @click="imageFilter = 'updates'"
-                        class="px-3 py-1.5 rounded text-sm transition"
+                <button @click="imageFilter = 'updates'" :aria-pressed="imageFilter === 'updates'"
+                        class="min-h-[44px] lg:min-h-0 px-3 py-1.5 rounded text-sm transition"
                         :class="imageFilter === 'updates' ? 'bg-purple-600 text-white' : 'bg-slate-700 text-slate-300 hover:bg-slate-600'">
                     Updates Available
                 </button>
-                <button @click="imageFilter = 'dangling'"
-                        class="px-3 py-1.5 rounded text-sm transition"
+                <button @click="imageFilter = 'dangling'" :aria-pressed="imageFilter === 'dangling'"
+                        class="min-h-[44px] lg:min-h-0 px-3 py-1.5 rounded text-sm transition"
                         :class="imageFilter === 'dangling' ? 'bg-yellow-600 text-white' : 'bg-slate-700 text-slate-300 hover:bg-slate-600'">
                     Dangling (<span x-text="images.filter(img => img.tag === '<none>').length"></span>)
                 </button>
-                <button @click="imageFilter = 'unused'"
-                        class="px-3 py-1.5 rounded text-sm transition"
+                <button @click="imageFilter = 'unused'" :aria-pressed="imageFilter === 'unused'"
+                        class="min-h-[44px] lg:min-h-0 px-3 py-1.5 rounded text-sm transition"
                         :class="imageFilter === 'unused' ? 'bg-red-600 text-white' : 'bg-slate-700 text-slate-300 hover:bg-slate-600'">
                     Unused (<span x-text="images.filter(img => !img.in_use).length"></span>)
                 </button>
@@ -101,12 +101,12 @@
         <!-- Images List -->
         <div x-show="!loading && filteredImages.length > 0" class="grid grid-cols-1 gap-4">
             <template x-for="image in filteredImages" :key="image.image_id">
-                <div class="bg-slate-800 rounded-lg border border-slate-700 p-6">
+                <div class="bg-slate-800 rounded-lg border border-slate-700 p-4 lg:p-6">
                     <div class="flex justify-between items-start mb-4">
-                        <div class="flex-1">
-                            <div class="flex items-center gap-3 mb-2">
+                        <div class="flex-1 min-w-0">
+                            <div class="flex flex-wrap items-center gap-2 lg:gap-3 mb-2">
                                 <div class="flex flex-col">
-                                    <h3 class="text-xl font-semibold text-white font-mono" x-text="image.full_name">Image</h3>
+                                    <h3 class="text-base lg:text-xl font-semibold text-white font-mono break-all" x-text="image.full_name">Image</h3>
                                     <span x-show="image.tag === '<none>' && image.previous_name"
                                           class="text-yellow-400 text-sm mt-1">
                                         (was <span x-text="image.previous_name"></span>)
@@ -146,13 +146,13 @@
                     </div>
 
                     <!-- Actions -->
-                    <div class="flex gap-2">
+                    <div class="grid grid-cols-2 lg:flex gap-2">
                         <button @click="showTagModal(image)"
-                                class="px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md transition text-sm">
+                                class="min-h-[48px] lg:min-h-0 px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md transition text-sm">
                             🏷️ Tag
                         </button>
                         <button @click="confirmDelete(image)"
-                                class="px-3 py-2 bg-red-600 hover:bg-red-700 text-white rounded-md transition text-sm">
+                                class="min-h-[48px] lg:min-h-0 px-3 py-2 bg-red-600 hover:bg-red-700 text-white rounded-md transition text-sm">
                             🗑️ Delete
                         </button>
                     </div>
