@@ -133,6 +133,11 @@
                                 <span x-show="image.in_use" class="text-green-400">
                                     ✓ Used by <span x-text="image.containers_using"></span> container(s)
                                 </span>
+                                <span x-show="image.in_use && image.tag === '<none>'" class="text-yellow-400">
+                                    · the tag has moved on, so
+                                    <a href="/containers" class="underline hover:text-yellow-300">recreate the container</a>
+                                    (Update) to move it to the newer image
+                                </span>
                                 <span x-show="!image.in_use" class="text-slate-500">
                                     ⚠ Unused - safe to prune
                                 </span>

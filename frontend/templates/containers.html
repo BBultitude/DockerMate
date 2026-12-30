@@ -1111,8 +1111,9 @@
                                 <div class="flex items-center gap-2 mt-1">
                                     <p class="text-slate-400 font-mono text-sm" x-text="container.image_name"></p>
                                     <span x-show="hasUpdate(container)"
-                                          class="px-2 py-0.5 bg-yellow-900 text-yellow-300 rounded text-xs font-medium">
-                                        UPDATE AVAILABLE
+                                          :title="container.image_outdated ? 'The tag now points at a newer image that is already on this host. Update recreates this container on it.' : 'The registry has a newer image for this tag.'"
+                                          class="px-2 py-0.5 bg-yellow-900 text-yellow-300 rounded text-xs font-medium"
+                                          x-text="container.image_outdated ? 'NEWER IMAGE READY' : 'UPDATE AVAILABLE'">
                                     </span>
                                 </div>
                                 <p class="text-slate-500 text-xs mt-1">
@@ -2456,7 +2457,10 @@ function containersComponent() {
          * Sprint 3: Check if a container's image has an update available
          */
         hasUpdate(container) {
-            return this.imagesUpdateMap[container.image_name] === true;
+            // image_outdated: the tag already points at a newer image on this host; update_available: the registry has one
+            // Only managed containers can be updated by DockerMate, so only they get the badge and button
+            return container.managed === true && (container.image_outdated === true || container.update_available === true
+                || this.imagesUpdateMap[container.image_name] === true);
         },
 
         /**

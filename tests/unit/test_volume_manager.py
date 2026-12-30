@@ -147,3 +147,71 @@ def test_delete_refuses_a_volume_in_use_without_force(docker):
     with VolumeManager() as m:
         with pytest.raises(VolumeInUseError):
             m.delete_volume('data')
+
+
+# ---- look inside (read-only) -------------------------------------------------------------
+
+def _helper(output, code=0):
+    helper = MagicMock()
+    helper.wait.return_value = {'StatusCode': code}
+    helper.logs.return_value = output.encode()
+    return helper
+
+
+def _entry(kind, size, path):
+    return f"ENTRY|{kind}|{size}|1767225600|./{path}\n"
+
+
+def test_looking_inside_a_volume_reports_size_entries_and_what_it_looks_like(docker):
+    vol = FakeVolume('pgdata')
+    docker.volumes.list.return_value = [vol]
+    docker.volumes.get.side_effect = lambda n: vol
+    docker.containers.run.return_value = _helper(
+        "FILES 3\nSIZEKB 12\nENTRIES 2\n" + _entry('directory', 4096, 'base') + _entry('regular file', 3, 'PG_VERSION')
+        + "stat: noise on stderr that must be ignored\n")
+    near = MagicMock()
+    near.name, near.status = '/db-1', 'exited'
+    near.attrs = {'Created': '2026-01-01T00:00:20.123456789Z'}   # 20 s after the volume
+    far = MagicMock()
+    far.name, far.status = '/other', 'running'
+    far.attrs = {'Created': '2026-03-01T00:00:00Z'}
+    docker.containers.list.return_value = [near, far]
+
+    with VolumeManager() as m:
+        result = m.inspect_contents('pgdata')
+
+    assert result['looks_like'] == 'PostgreSQL data' and result['file_count'] == 3 and result['size_bytes'] == 12 * 1024
+    assert [(e['path'], e['type']) for e in result['entries']] == [('base', 'folder'), ('PG_VERSION', 'file')]
+    assert result['created_near'] == ['db-1 (exited)'] and result['truncated'] is False
+    assert result['host_command'] == 'sudo ls -la /var/lib/docker/volumes/pgdata/_data'
+    kwargs = docker.containers.run.call_args.kwargs
+    assert kwargs['volumes'] == {'pgdata': {'bind': '/data', 'mode': 'ro'}} and kwargs['network_mode'] == 'none'
+    docker.containers.run.return_value.remove.assert_called_once_with(force=True)
+
+
+def test_a_long_listing_is_marked_truncated_and_unknown_data_has_no_guess(docker):
+    vol = FakeVolume('misc')
+    docker.volumes.list.return_value = [vol]
+    docker.volumes.get.side_effect = lambda n: vol
+    docker.containers.run.return_value = _helper("FILES 900\nSIZEKB 1\nENTRIES 500\n" + _entry('regular file', 1, 'a.txt'))
+    with VolumeManager() as m:
+        result = m.inspect_contents('misc')
+    assert result['truncated'] is True and result['looks_like'] is None
+
+
+def test_a_failing_or_slow_helper_gives_a_clear_error_and_is_removed(docker):
+    from backend.utils.exceptions import DockerConnectionError
+    vol = FakeVolume('bad')
+    docker.volumes.list.return_value = [vol]
+    docker.volumes.get.side_effect = lambda n: vol
+    with VolumeManager() as m:
+        docker.containers.run.return_value = _helper("cd: can't cd to /data", code=1)
+        with pytest.raises(DockerConnectionError, match="Could not read the volume"):
+            m.inspect_contents('bad')
+        slow = _helper('')
+        slow.wait.side_effect = Exception('Read timed out')
+        docker.containers.run.return_value = slow
+        with pytest.raises(DockerConnectionError, match='took longer'):
+            m.inspect_contents('bad')
+    slow.kill.assert_called_once()
+    slow.remove.assert_called_once_with(force=True)

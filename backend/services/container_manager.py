@@ -767,8 +767,34 @@ class ContainerManager:
         )
         return {row.container_name for row in rows}
 
+    def _image_info(self) -> Dict[str, Any]:
+        """For the outdated check: tag -> image id of the images on this host, and the image ids the last
+        update check flagged as having a newer version in the registry."""
+        tag_ids: Dict[str, str] = {}
+        try:
+            for image in get_docker_client().images.list():
+                for tag in image.tags:
+                    tag_ids[tag] = image.id
+        except Exception as e:
+            logger.warning(f"Could not read images for the outdated check: {e}")
+        flagged = {image_id for image_id, values in annotations.all_for(self.db, 'image').items()
+                   if values.get('update_available') == 'true'}
+        return {'tag_ids': tag_ids, 'flagged': flagged}
+
+    @staticmethod
+    def _image_status(config_image: str, image_id: str, info: Optional[Dict[str, Any]]) -> Dict[str, bool]:
+        """image_outdated: the tag now points at a newer image already on this host, so the container
+        (still on the old one) needs recreating. update_available: the registry has a newer one."""
+        if not info or not image_id:
+            return {'image_outdated': False, 'update_available': False}
+        repository, tag = split_image_ref(config_image or '')
+        current = info['tag_ids'].get(f"{repository}:{tag}") if tag else None
+        outdated = bool(current) and current != image_id
+        flagged = image_id.removeprefix('sha256:') in info['flagged']
+        return {'image_outdated': outdated, 'update_available': flagged and not outdated}
+
     def _describe(self, docker_container, notes: Dict[str, Dict[str, str]],
-                  rollbackable: frozenset = frozenset()) -> Dict[str, Any]:
+                  rollbackable: frozenset = frozenset(), image_info: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """One container as the API/UI shape, read live from Docker (plus our notes)."""
         attrs = docker_container.attrs
         config = attrs.get('Config', {})
@@ -820,6 +846,7 @@ class ContainerManager:
             'stopped_at': None if running else docker_time(state.get('FinishedAt')),
             'updated_at': None,
             'rollback_available': name in rollbackable,
+            **self._image_status(config.get('Image', ''), attrs.get('Image') or '', image_info),
         }
 
     # =========================================================================
@@ -830,17 +857,18 @@ class ContainerManager:
         """One container by name or ID, read live. CLI equivalent: docker inspect <container>"""
         docker_container = self._get_container(name_or_id)
         return self._describe(docker_container, annotations.all_for(self.db, 'container'),
-                              frozenset(self._rollbackable_names()))
+                              frozenset(self._rollbackable_names()), self._image_info())
 
     def _list(self, all: bool, environment: Optional[str], state: Optional[str],
               managed_only: bool = False, unmanaged_only: bool = False) -> List[Dict[str, Any]]:
         notes = annotations.all_for(self.db, 'container')
         rollbackable = frozenset(self._rollbackable_names())
+        image_info = self._image_info()
         environment = normalize_environment(environment, strict=False) if environment else None
 
         result = []
         for docker_container in get_docker_client().containers.list(all=all):
-            data = self._describe(docker_container, notes, rollbackable)
+            data = self._describe(docker_container, notes, rollbackable, image_info)
             if managed_only and not data['managed']:
                 continue
             if unmanaged_only and data['managed']:

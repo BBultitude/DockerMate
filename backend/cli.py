@@ -293,6 +293,23 @@ def _volume_create(p):
     return [_simple('docker', 'volume', 'create', *driver, p['name'])]
 
 
+# Read-only look at a volume's contents: totals, then two folder levels (capped). Shared with VolumeManager so
+# the command shown in the UI is the one that runs.
+VOLUME_CONTENTS_SCRIPT = (
+    'cd /data || exit 1; '
+    'echo "FILES $(find . -type f | wc -l)"; '
+    'echo "SIZEKB $(du -sk . | cut -f1)"; '
+    'echo "ENTRIES $(find . -mindepth 1 -maxdepth 2 | wc -l)"; '
+    "find . -mindepth 1 -maxdepth 2 -exec stat -c 'ENTRY|%F|%s|%Y|%n' {} + | head -n 200"
+)
+
+
+def _volume_contents(p):
+    _need(p, 'name')
+    return [['docker run --rm --network none', f"-v {_q(p['name'] + ':/data:ro')}", 'alpine',
+             f"sh -c {_q(VOLUME_CONTENTS_SCRIPT)}"]]
+
+
 def _volume_backup(p):
     _need(p, 'name', 'dir', 'file')
     return [['docker run --rm', f"-v {_q(p['name'] + ':/data:ro')}", f"-v {_q(p['dir'] + ':/backup')}",
@@ -372,6 +389,7 @@ OPS: Dict[str, Callable[[Dict[str, Any]], List[List[str]]]] = {
     'volume.create': _volume_create,
     'volume.remove': _one('docker', 'volume', 'rm', flags=lambda p: ['-f'] if p.get('force') else []),
     'volume.prune': _volume_prune,
+    'volume.contents': _volume_contents,
     'volume.backup': _volume_backup,
     'volume.restore': _volume_restore,
     'stack.deploy': _stack('deploy'),

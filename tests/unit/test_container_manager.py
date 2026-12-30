@@ -111,6 +111,43 @@ def test_listing_flags_managed_by_label_or_adopt_note_and_reads_everything_live(
         assert {c['name'] for c in m.list_containers()} == {'web', 'plex'}
 
 
+def _image(image_id, *tags):
+    return SimpleNamespace(id=image_id, tags=list(tags))
+
+
+def test_a_container_on_an_older_image_than_its_tag_is_flagged(docker):
+    stale = fake_container('stale')
+    stale.attrs['Image'] = 'sha256:old'            # created when :latest pointed here
+    current = fake_container('current')
+    current.attrs['Image'] = 'sha256:new'
+    elsewhere = fake_container('elsewhere')
+    elsewhere.attrs['Config']['Image'] = 'private/app:1'   # tag not on this host: nothing to compare
+    elsewhere.attrs['Image'] = 'sha256:app'
+    serve(docker, stale, current, elsewhere)
+    docker.images.list.return_value = [_image('sha256:new', 'nginx:latest'), _image('sha256:old')]
+
+    with ContainerManager() as m:
+        by_name = {c['name']: c for c in m.list_containers()}
+
+    assert by_name['stale']['image_outdated'] is True
+    assert by_name['current']['image_outdated'] is False
+    assert by_name['elsewhere']['image_outdated'] is False
+
+
+def test_a_container_whose_image_the_registry_has_a_newer_version_of_is_flagged(docker, db):
+    web = fake_container('web')
+    web.attrs['Image'] = 'sha256:abc'
+    serve(docker, web)
+    docker.images.list.return_value = [_image('sha256:abc', 'nginx:latest')]
+    db.add(Annotation(kind='image', name='abc', key='update_available', value='true'))
+    db.commit()
+
+    with ContainerManager() as m:
+        (listed,) = m.list_containers()
+
+    assert listed['update_available'] is True and listed['image_outdated'] is False
+
+
 def test_environment_comes_from_the_note_with_the_creation_label_as_fallback(docker):
     serve(docker, fake_container('legacy', env_label='DEV'), fake_container('tagged', env_label='dev'),
           fake_container('plex', managed=False))

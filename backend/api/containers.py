@@ -1766,7 +1766,7 @@ def update_all_containers():
         with ContainerManager() as manager:
             all_containers = manager.list_containers(all=True)
             for container in all_containers:
-                if container['image_name'] not in images_with_updates:
+                if container['image_name'] not in images_with_updates and not container.get('image_outdated'):
                     skipped.append({'name': container['name'], 'reason': 'no update available'})
                     continue
                 if container['environment'] == PROTECTED_ENVIRONMENT:

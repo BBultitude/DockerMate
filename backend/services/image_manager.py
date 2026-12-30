@@ -111,7 +111,7 @@ class ImageManager:
             'full_name': f"{meta['repository']}:{meta['tag']}",
             'previous_name': previous_name,
             'last_checked': note.get('last_checked'),
-            'update_available': note.get('update_available') == 'true',
+            'update_available': note.get('update_available') == 'true' and not is_dangling,  # stale note on an untagged image
         }
 
     def _remember_tags(self, images: List[Any], notes: Dict[str, Dict[str, str]]) -> None:

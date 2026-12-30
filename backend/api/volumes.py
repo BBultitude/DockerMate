@@ -12,6 +12,7 @@ Endpoints:
     POST   /api/volumes/<id>/adopt   - Adopt external volume
     DELETE /api/volumes/<id>/adopt   - Release volume from management
     POST   /api/volumes/prune        - Prune unused volumes
+    GET    /api/volumes/<id>/contents - Read-only look inside a volume
 
 Educational Notes:
 - Follows REST conventions (GET/POST/DELETE verbs)
@@ -461,6 +462,18 @@ def list_backups():
     Backup archives in the exports folder, newest first, plus the folder's path on the host.
     """
     return _backup_response(lambda m: m.list_backups())
+
+
+@volumes_bp.route('/<path:volume_id>/contents', methods=['GET'])
+def volume_contents(volume_id):
+    """
+    GET /api/volumes/<volume_id>/contents
+
+    Read-only look inside a volume through a throwaway helper container
+    (`docker run --rm --network none -v <volume>:/data:ro alpine ...`): size, file count, the first two
+    folder levels, a guess at the kind of data, and containers created around the same time.
+    """
+    return _backup_response(lambda m: m.inspect_contents(volume_id))
 
 
 @volumes_bp.route('/<path:volume_id>/backup', methods=['POST'])

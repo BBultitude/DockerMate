@@ -399,6 +399,48 @@
                     <p class="text-white" x-text="formatDate(detailsModal.volume?.created_at)"></p>
                 </div>
 
+                <!-- Where is this data? Read-only look inside through a helper container -->
+                <div class="border-t border-slate-700 pt-4 mt-4" aria-labelledby="vol-data-heading">
+                    <div class="flex items-center justify-between mb-2">
+                        <p id="vol-data-heading" class="text-sm text-slate-400">📂 Where is this data?</p>
+                        <button @click="lookInside(detailsModal.volume)" :disabled="contents.loading"
+                                class="px-3 py-1 bg-slate-600 hover:bg-slate-500 disabled:opacity-50 text-white text-sm rounded-md transition">
+                            <span x-show="!contents.loading">Look inside</span>
+                            <span x-show="contents.loading">Looking...</span>
+                        </button>
+                    </div>
+                    <p class="text-xs text-slate-500 mb-2">On the host it is under
+                        <span class="font-mono text-slate-300 break-all" x-text="detailsModal.volume?.mount_point"></span>
+                        (root-owned: <button type="button" @click="copyText('sudo ls -la ' + detailsModal.volume?.mount_point)"
+                                class="text-blue-400 hover:text-blue-300 underline">copy the ls command</button>).
+                        "Look inside" only reads; nothing is changed.</p>
+                    <p x-show="contents.error" class="text-xs text-red-300" x-text="contents.error"></p>
+                    <div x-show="contents.data" class="text-sm">
+                        <p class="text-slate-200">
+                            <span x-text="contents.data?.file_count"></span> file(s), about
+                            <span x-text="formatSize(contents.data?.size_bytes)"></span>
+                            <span x-show="contents.data?.looks_like" class="ml-1 px-2 py-0.5 bg-blue-900 text-blue-200 rounded text-xs"
+                                  x-text="'Looks like: ' + contents.data?.looks_like"></span>
+                        </p>
+                        <ul class="mt-2 max-h-48 overflow-y-auto bg-slate-900 rounded p-2 text-xs font-mono space-y-0.5">
+                            <template x-for="e in contents.data?.entries" :key="e.path">
+                                <li class="flex justify-between gap-3">
+                                    <span class="text-slate-300 break-all"><span x-text="e.type === 'folder' ? '📁 ' : '📄 '"></span><span x-text="e.path"></span></span>
+                                    <span class="text-slate-500 whitespace-nowrap" x-text="e.type === 'folder' ? '' : formatSize(e.size_bytes)"></span>
+                                </li>
+                            </template>
+                            <li x-show="contents.data && contents.data.entries.length === 0" class="text-slate-500">Empty</li>
+                        </ul>
+                        <p x-show="contents.data?.truncated" class="text-xs text-slate-500 mt-1">Showing the first 200 entries.</p>
+                        <p x-show="contents.data?.created_near?.length" class="text-xs text-amber-300 mt-2">
+                            Created at about the same time as:
+                            <span class="font-mono" x-text="(contents.data?.created_near || []).join(', ')"></span>.
+                            Docker does not record which container last used a volume, so this is a hint, not proof.
+                        </p>
+                    </div>
+                    {% with cli_op='volume.contents', cli_params="detailsModal.show && detailsModal.volume ? { name: detailsModal.volume.name } : null", cli_class='mt-3', cli_title='What "Look inside" runs' %}{% include 'components/cli_panel.html' %}{% endwith %}
+                </div>
+
                 <!-- Backups: tar the volume through a helper container into the exports folder -->
                 <div class="border-t border-slate-700 pt-4 mt-4">
                     <div class="flex items-center justify-between mb-2">
@@ -477,9 +519,9 @@
                     Cancel
                 </button>
                 <button @click="pruneUnused()"
-                        :disabled="pruneModal.loading"
-                        class="px-4 py-2 bg-amber-600 hover:bg-amber-700 disabled:bg-amber-400 text-white rounded-md transition">
-                    <span x-show="!pruneModal.loading">Prune</span>
+                        :disabled="pruneModal.loading || prunableVolumes.length === 0"
+                        class="px-4 py-2 bg-amber-600 hover:bg-amber-700 disabled:bg-amber-400 disabled:cursor-not-allowed text-white rounded-md transition">
+                    <span x-show="!pruneModal.loading" x-text="prunableVolumes.length === 0 ? 'Nothing to prune' : 'Prune'"></span>
                     <span x-show="pruneModal.loading">Pruning...</span>
                 </button>
             </div>
@@ -533,6 +575,7 @@ function volumesComponent() {
             show: false,
             volume: null
         },
+        contents: { loading: false, error: '', data: null },   // "Look inside" result for the open volume
         backups: [],          // archives in the exports folder
         backupsDir: '',       // that folder on the Docker host
         backupBusy: false,
@@ -739,7 +782,36 @@ function volumesComponent() {
         showDetails(volume) {
             this.detailsModal.volume = volume;
             this.detailsModal.show = true;
+            this.contents = { loading: false, error: '', data: null };
             this.loadBackups();
+        },
+
+        async lookInside(volume) {
+            this.contents = { loading: true, error: '', data: null };
+            try {
+                const response = await fetch(`/api/volumes/${encodeURIComponent(volume.name)}/contents`);
+                const data = await response.json();
+                if (data.success) {
+                    this.contents.data = data;
+                    Alpine.store('cli').record('volume.contents', { name: volume.name });
+                } else {
+                    this.contents.error = data.error || 'Could not look inside the volume';
+                }
+            } catch (error) {
+                console.error('Error looking inside volume:', error);
+                this.contents.error = 'Could not look inside the volume';
+            } finally {
+                this.contents.loading = false;
+            }
+        },
+
+        async copyText(text) {
+            try {
+                await navigator.clipboard.writeText(text);
+                this.showToast('Copied', 'success');
+            } catch (e) {
+                this.showToast('Could not copy: select the text and copy it by hand', 'error');
+            }
         },
 
         async loadBackups() {
@@ -883,7 +955,8 @@ function volumesComponent() {
 
         // Helper Methods
         formatSize(bytes) {
-            if (!bytes || bytes === 0) return 'Unknown';
+            if (bytes === null || bytes === undefined) return 'Not measured';  // Docker could not work the size out
+            if (bytes === 0) return '0 B';
             const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
             const i = Math.floor(Math.log(bytes) / Math.log(1024));
             return Math.round(bytes / Math.pow(1024, i) * 100) / 100 + ' ' + sizes[i];

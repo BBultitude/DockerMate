@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional
 from docker.errors import APIError, ContainerError, NotFound
 from sqlalchemy.orm import Session
 
+from backend import cli
 from backend.models.database import SessionLocal
 from backend.services import annotations
 from backend.utils.docker_client import get_docker_client
@@ -48,6 +49,9 @@ logger = logging.getLogger(__name__)
 
 _HELPER_IMAGE = 'alpine'
 COMPOSE_PROJECT_LABEL = 'com.docker.compose.project'
+_CONTENTS_TIMEOUT = 60        # seconds for a look inside a volume
+_CONTENTS_OUTPUT_CAP = 200_000  # bytes of helper output we read
+_NEIGHBOUR_SECONDS = 60       # containers created this close to a volume are named as likely owners
 _BACKUP_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]*\.tar\.gz$')
 _DF_TTL = 30  # seconds; `docker system df` is slow on hosts with many volumes
 
@@ -69,6 +73,34 @@ def _volume_sizes(client) -> Dict[str, Optional[int]]:
         sizes = {}
     _df_cache.update(at=time.monotonic(), sizes=sizes)
     return sizes
+
+
+def _parse_docker_time(value: Optional[str]) -> Optional[datetime]:
+    """Docker timestamps carry nanoseconds and a Z or offset; None when unreadable."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(re.sub(r'(\.\d{6})\d+', r'\1', value).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _looks_like(entries: List[Dict[str, Any]]) -> Optional[str]:
+    """A guess at the kind of data from well-known file names in the first two levels."""
+    names = {e['path'].rsplit('/', 1)[-1] for e in entries}
+    folders = {e['path'] for e in entries if e['type'] == 'folder'}
+    if 'PG_VERSION' in names:
+        return 'PostgreSQL data'
+    if 'ibdata1' in names or 'mysql' in folders:
+        return 'MySQL / MariaDB data'
+    if 'dump.rdb' in names or 'appendonly.aof' in names or 'appendonlydir' in names:
+        return 'Redis data'
+    if 'mongod.lock' in names or 'WiredTiger' in names:
+        return 'MongoDB data'
+    if any(n.endswith(('.sqlite', '.sqlite3', '.db')) for n in names):
+        return 'SQLite database'
+    return None
 
 
 class VolumeManager:
@@ -376,6 +408,89 @@ class VolumeManager:
         _df_cache['at'] = 0.0
         logger.info(f"Restored volume '{name}' from {file}")
         return {'success': True, 'message': f"Restored '{name}' from {file}"}
+
+    # =========================================================================
+    # LOOK INSIDE (read-only)
+    # =========================================================================
+
+    def inspect_contents(self, name_or_id: str) -> Dict[str, Any]:
+        """
+        What is in a volume, without changing it: size, file count, the first two folder levels, a guess at
+        what kind of data it is, and containers created at about the same time. Docker does not record which
+        container last used a volume, so those are hints. CLI equivalent: docker run --rm -v <vol>:/data:ro alpine ...
+        """
+        volume = self.get_volume(name_or_id)['volume']
+        output = self._read_contents(volume['name'])
+
+        totals = {'FILES': 0, 'SIZEKB': 0, 'ENTRIES': 0}
+        entries: List[Dict[str, Any]] = []
+        for line in output.splitlines():
+            if line.startswith('ENTRY|'):
+                parts = line.split('|', 4)
+                if len(parts) == 5 and parts[2].isdigit() and parts[3].isdigit():
+                    entries.append({'path': parts[4].removeprefix('./'), 'type': 'folder' if parts[1] == 'directory' else 'file',
+                                    'size_bytes': int(parts[2]),
+                                    'modified': datetime.fromtimestamp(int(parts[3]), timezone.utc).isoformat()})
+            else:
+                key, _, value = line.partition(' ')
+                if key in totals and value.strip().isdigit():
+                    totals[key] = int(value)
+
+        neighbours = [f"{c.name.lstrip('/')} ({c.status})" for c in self._created_near(volume.get('created_at'))]
+        return {
+            'success': True,
+            'name': volume['name'],
+            'mount_point': volume['mount_point'],
+            'host_command': f"sudo ls -la {volume['mount_point']}",
+            'file_count': totals['FILES'],
+            'size_bytes': totals['SIZEKB'] * 1024,
+            'entries': entries,
+            'truncated': totals['ENTRIES'] > len(entries),
+            'looks_like': _looks_like(entries),
+            'created_near': neighbours,
+        }
+
+    def _read_contents(self, volume_name: str) -> str:
+        client = get_docker_client()
+        helper = None
+        try:
+            helper = client.containers.run(
+                _HELPER_IMAGE, ['sh', '-c', cli.VOLUME_CONTENTS_SCRIPT], detach=True, network_mode='none', mem_limit='128m',
+                volumes={volume_name: {'bind': '/data', 'mode': 'ro'}})
+            try:
+                code = helper.wait(timeout=_CONTENTS_TIMEOUT).get('StatusCode', 1)
+            except Exception:  # the SDK raises its read timeout here
+                helper.kill()
+                raise DockerConnectionError(f"Looking inside the volume took longer than {_CONTENTS_TIMEOUT} seconds")
+            output = helper.logs(stdout=True, stderr=True)[:_CONTENTS_OUTPUT_CAP].decode('utf-8', 'replace')
+        except DockerConnectionError:
+            raise
+        except ContainerError as e:
+            raise DockerConnectionError(f"Helper failed: {(e.stderr or b'').decode('utf-8', 'replace').strip() or e}")
+        except APIError as e:
+            raise DockerConnectionError(f"Docker error: {e.explanation or e}")
+        finally:
+            if helper is not None:
+                try:
+                    helper.remove(force=True)
+                except Exception as e:
+                    logger.warning(f"Could not remove the volume helper container: {e}")
+        if code != 0:
+            raise DockerConnectionError(f"Could not read the volume: {output.strip()[-200:] or 'the helper failed'}")
+        return output
+
+    @staticmethod
+    def _created_near(created_at: Optional[str]) -> list:
+        """Containers (running or stopped) created within a minute of the volume."""
+        created = _parse_docker_time(created_at)
+        if not created:
+            return []
+        near = []
+        for container in get_docker_client().containers.list(all=True):
+            when = _parse_docker_time(container.attrs.get('Created'))
+            if when and abs((when - created).total_seconds()) <= _NEIGHBOUR_SECONDS:
+                near.append(container)
+        return near
 
     # =========================================================================
     # HELPERS

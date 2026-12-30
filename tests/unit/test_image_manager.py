@@ -93,6 +93,17 @@ def test_a_dangling_image_never_seen_tagged_is_named_by_a_container_using_it(doc
         assert m.list_images()[0]['previous_name'] == 'redis:7'
 
 
+def test_a_dangling_image_never_shows_an_update_even_with_a_stale_note(docker):
+    old = FakeImage('old', ['nginx:latest'], 'sha256:d1')
+    docker.images.list.return_value = [old]
+    with ImageManager() as m:
+        m.list_images()
+        from backend.services import annotations
+        annotations.set_many(m.db, 'image', {'old': {'update_available': 'true'}})
+        docker.images.list.return_value = [FakeImage('old', [])]  # the tag moved on: it is untagged now
+        assert m.list_images()[0]['update_available'] is False
+
+
 def test_a_dangling_image_with_no_note_and_no_container_still_names_its_repository(docker):
     ghost = FakeImage('ghost', [])
     ghost.attrs['RepoDigests'] = ['dperson/samba@sha256:abc']

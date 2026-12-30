@@ -35,6 +35,7 @@ SAMPLES = {
     'volume.create': {'name': 'data', 'driver': 'local'},
     'volume.remove': {'name': 'data', 'force': True},
     'volume.prune': {},
+    'volume.contents': {'name': 'data'},
     'volume.backup': {'name': 'data', 'dir': '/srv/exports', 'file': 'data.tar.gz'},
     'volume.restore': {'name': 'data', 'dir': '/srv/exports', 'file': 'data.tar.gz'},
     'stack.deploy': {'name': 'media', 'file': 'stacks/media/docker-compose.yml'},
