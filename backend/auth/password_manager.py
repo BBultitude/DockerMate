@@ -451,19 +451,11 @@ if __name__ == "__main__":
         ("correct-horse-battery-staple", True),
     ]
     
-    for test_pw, should_be_valid in test_passwords:
+    for number, (test_pw, should_be_valid) in enumerate(test_passwords, start=1):
         result = PasswordManager.validate_password_strength(test_pw)
-        label = PasswordManager.get_strength_label(result['strength'])
-        
-        if result['valid'] == should_be_valid:
-            print(f"   ✅ test password #{test_passwords.index((test_pw, should_be_valid)) + 1}: {label} (valid={result['valid']})")
-        else:
-            print(f"   ❌ test password #{test_passwords.index((test_pw, should_be_valid)) + 1}: Expected valid={should_be_valid}, got {result['valid']}")
-        
-        if result['issues']:
-            for issue in result['issues']:
-                print(f"      - {issue}")
-    
+        as_expected = result['valid'] == should_be_valid
+        print(f"   {'✅' if as_expected else '❌'} test password #{number}: {'as expected' if as_expected else 'NOT as expected'}")
+
     # Test 4: Temporary password generation
     print("\n4. Testing temporary password generation...")
     temp_password = PasswordManager.generate_temp_password()
