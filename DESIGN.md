@@ -40,6 +40,10 @@ Cards with status badges; top navigation; modal (overlay + panel); toast; confir
 - **Modals:** below `md` (768 px) every `.fixed.inset-0.items-center.justify-center` overlay is a bottom sheet: full width, `max-height: 90dvh`, scrolls inside, rounded top corners. Do not write per-modal phone styles; use that overlay pattern.
 - **Touch targets:** at least 44 x 44 px for anything the thumb must hit (tabs, sheet actions, Run/Cancel, primary card actions). Dense desktop controls may stay smaller from `lg`.
 - **Inputs:** 16 px font on phones (stops iOS zooming on focus).
+- **Full-screen task views:** add `sheet-full` to a modal panel (Details, Logs, Create, Edit forms): below `md` it fills the screen (`100dvh`, square corners). Fields and buttons inside any sheet are at least 44 px.
+- **Status chips:** a row of pill buttons (`All n`, `Running n`, `Stopped n`, `Updates n`) that sets the list filter; selected = `bg-blue-600`, others `bg-slate-800` with a border; `aria-pressed` on each.
+- **Card actions on phones:** at most the 2-3 actions used most (Start/Stop/Restart, Update) as 48 px buttons, plus a `⋯` button that opens one shared actions sheet; every row in the sheet calls the same handler as the desktop button. Desktop keeps the full button row (`hidden lg:flex`).
+- **Phone-first ordering:** status first (health card, warnings), detail later. Use `flex flex-col` with `order-*` below `lg` and `lg:block` on desktop.
 - **Stacking:** tab bar `z-30`, top bar `z-30`, command strip `z-40` (sits above the tab bar), modals `z-40`/`z-50`, toasts `z-50`. Bottom toasts are lifted above the tab bar and strip.
 - **Safe area:** `viewport-fit=cover`; bars add `env(safe-area-inset-*)`.
 - **No sideways scroll:** `scrollWidth <= innerWidth` on every page; long names truncate or wrap.

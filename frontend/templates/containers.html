@@ -101,7 +101,7 @@
          x-cloak
          class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-40 overflow-y-auto"
          @click.self="reconfigureModal.show = false">
-        <div class="bg-slate-800 rounded-lg p-6 max-w-3xl w-full mx-4 my-8 border border-slate-700">
+        <div class="sheet-full bg-slate-800 rounded-lg p-6 max-w-3xl w-full mx-4 my-8 border border-slate-700">
             <h3 class="text-xl font-bold text-white mb-2">Reconfigure Container</h3>
             <p class="text-slate-400 text-sm mb-2">
                 Container: <strong class="text-white" x-text="reconfigureModal.container?.name"></strong>
@@ -323,7 +323,7 @@
          x-cloak
          class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-40"
          @click.self="closeDetailsModal()">
-        <div class="bg-slate-800 rounded-lg p-6 max-w-2xl w-full mx-4 border border-slate-700 max-h-[90vh] overflow-y-auto">
+        <div class="sheet-full bg-slate-800 rounded-lg p-6 max-w-2xl w-full mx-4 border border-slate-700 max-h-[90vh] overflow-y-auto">
             <div class="flex justify-between items-start mb-4">
                 <h3 class="text-xl font-bold text-white">Container Details</h3>
                 <button @click="closeDetailsModal()" class="text-slate-400 hover:text-white text-2xl">
@@ -433,7 +433,7 @@
                     <p class="text-slate-400 text-sm">Volume Mounts</p>
                     <div class="mt-1 bg-slate-900 rounded p-3">
                         <template x-for="(volume, index) in detailsModal.container?.volumes" :key="`volume-${index}`">
-                            <div class="text-white font-mono text-sm" x-text="volume.source + ':' + volume.destination + ':' + volume.mode"></div>
+                            <div class="text-white font-mono text-sm break-all" x-text="volume.source + ':' + volume.destination + ':' + volume.mode"></div>
                         </template>
                     </div>
                 </div>
@@ -448,7 +448,7 @@
          x-cloak
          class="fixed inset-0 bg-black bg-opacity-50 z-40 flex items-center justify-center p-4"
          @click.self="closeLogsModal()">
-        <div class="bg-slate-800 rounded-lg p-6 max-w-6xl w-full border border-slate-700 max-h-[90vh] flex flex-col">
+        <div class="sheet-full bg-slate-800 rounded-lg p-6 max-w-6xl w-full border border-slate-700 max-h-[90vh] flex flex-col">
             <!-- Header -->
             <div class="flex justify-between items-start mb-4">
                 <div>
@@ -462,8 +462,8 @@
             </div>
 
             <!-- Controls -->
-            <div class="bg-slate-900 rounded-lg p-4 mb-4 space-y-3">
-                <div class="grid grid-cols-1 md:grid-cols-4 gap-3">
+            <div class="bg-slate-900 rounded-lg p-3 lg:p-4 mb-4 space-y-3">
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
                     <!-- Tail Lines -->
                     <div>
                         <label for="logs-lines-count" class="block text-xs text-slate-400 mb-1">Lines</label>
@@ -519,7 +519,7 @@
             </div>
 
             <!-- Logs Display -->
-            <div class="flex-1 bg-slate-950 rounded-lg p-4 overflow-y-auto min-h-0 font-mono text-sm">
+            <div class="flex-1 bg-slate-950 rounded-lg p-4 overflow-y-auto min-h-[30vh] lg:min-h-0 font-mono text-sm">
                 <div x-show="logsModal.loading" class="text-slate-500 text-center py-8">Loading logs...</div>
                 <div x-show="!logsModal.loading && logsModal.error" class="text-red-400 text-center py-8" x-text="logsModal.error"></div>
                 <div x-show="!logsModal.loading && !logsModal.error && !logsModal.filteredLogs" class="text-slate-500 text-center py-8">No logs available</div>
@@ -549,7 +549,7 @@
          x-cloak
          class="fixed inset-0 bg-black bg-opacity-50 z-40 flex items-center justify-center p-4"
          @click.self="closeCreateModal()">
-        <div class="bg-slate-800 rounded-lg p-6 max-w-4xl w-full border border-slate-700 max-h-[90vh] overflow-y-auto">
+        <div class="sheet-full bg-slate-800 rounded-lg p-6 max-w-4xl w-full border border-slate-700 max-h-[90vh] overflow-y-auto">
             <div class="flex justify-between items-start mb-6">
                 <div>
                     <h3 class="text-2xl font-bold text-white">Create Container</h3>
@@ -893,15 +893,97 @@
         </div>
     </div>
     
+    <!-- Phone: filters sheet -->
+    <div x-show="filtersSheet" x-cloak @keydown.escape.window="filtersSheet = false" @click.self="filtersSheet = false"
+         class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 lg:hidden">
+        <div class="bg-slate-800 rounded-lg border border-slate-700 p-4 w-full max-w-md" role="dialog" aria-modal="true" aria-label="Filters">
+            <div class="flex items-center justify-between mb-3">
+                <h3 class="text-lg font-semibold text-white">Filters</h3>
+                <button type="button" @click="filtersSheet = false" class="w-11 h-11 -mr-2 flex items-center justify-center text-slate-300 text-2xl" aria-label="Close">✕</button>
+            </div>
+            <div class="space-y-3">
+                <div>
+                    <label for="fs-status" class="block text-sm text-slate-400 mb-1">Status</label>
+                    <select id="fs-status" x-model="filters.status" @change="applyFilters()" class="w-full min-h-[44px] px-3 bg-slate-900 border border-slate-600 rounded text-white">
+                        <option value="all">All Statuses</option><option value="running">Running</option><option value="exited">Stopped</option>
+                        <option value="paused">Paused</option><option value="created">Created</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="fs-environment" class="block text-sm text-slate-400 mb-1">Environment</label>
+                    <select id="fs-environment" x-model="filters.environment" @change="applyFilters()" class="w-full min-h-[44px] px-3 bg-slate-900 border border-slate-600 rounded text-white">
+                        <option value="all">All Environments</option><option value="dev">Development</option><option value="test">Testing</option>
+                        <option value="prod">Production (protected)</option><option value="none">Untagged (No Environment)</option>
+                    </select>
+                </div>
+                <div>
+                    <label for="fs-image" class="block text-sm text-slate-400 mb-1">Image</label>
+                    <select id="fs-image" x-model="filters.image" @change="applyFilters()" class="w-full min-h-[44px] px-3 bg-slate-900 border border-slate-600 rounded text-white">
+                        <option value="all">All Images</option>
+                        <template x-for="image in availableImages" :key="image"><option :value="image" x-text="image"></option></template>
+                    </select>
+                </div>
+                <div>
+                    <label for="fs-managed" class="block text-sm text-slate-400 mb-1">Managed Status</label>
+                    <select id="fs-managed" x-model="filters.managedStatus" @change="applyFilters()" class="w-full min-h-[44px] px-3 bg-slate-900 border border-slate-600 rounded text-white">
+                        <option value="all">All Containers</option><option value="managed">Managed</option><option value="external">External</option>
+                    </select>
+                </div>
+            </div>
+            <div class="flex gap-3 mt-4">
+                <button type="button" @click="clearFilters()" class="flex-1 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded">Clear all</button>
+                <button type="button" @click="filtersSheet = false" class="flex-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded font-medium">Done</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Phone: actions sheet for one container (every row calls the same handler as the desktop button) -->
+    <div x-show="actionSheet.show" x-cloak @keydown.escape.window="actionSheet.show = false" @click.self="actionSheet.show = false"
+         class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 lg:hidden">
+        <div class="bg-slate-800 rounded-lg border border-slate-700 p-4 w-full max-w-md" role="dialog" aria-modal="true" aria-label="Container actions">
+            <div class="flex items-center justify-between mb-2">
+                <div class="min-w-0">
+                    <h3 class="text-lg font-semibold text-white break-words" x-text="sheetContainer?.name"></h3>
+                    <p class="text-xs text-slate-400 uppercase" x-text="sheetContainer?.state"></p>
+                </div>
+                <button type="button" @click="actionSheet.show = false" class="w-11 h-11 -mr-2 flex items-center justify-center text-slate-300 text-2xl" aria-label="Close">✕</button>
+            </div>
+            <template x-if="sheetContainer">
+                <div class="divide-y divide-slate-700">
+                    <button @click="sheetDo(() => showDetails(sheetContainer))" class="w-full text-left min-h-[48px] px-2 text-slate-100">ℹ Details</button>
+                    <button @click="sheetDo(() => openLogsModal(sheetContainer.container_id, sheetContainer.name))" class="w-full text-left min-h-[48px] px-2 text-slate-100">📜 Logs</button>
+                    <div class="py-2 px-2">
+                        <p class="text-sm text-slate-400 mb-2">🏷️ Environment tag <span class="uppercase text-slate-200" x-text="sheetContainer.environment || 'none'"></span></p>
+                        <div class="grid grid-cols-4 gap-2">
+                            <template x-for="env in ['dev', 'test', 'prod', null]" :key="env || 'clear'">
+                                <button @click="sheetDo(() => setEnvironment(sheetContainer, env))"
+                                        :class="sheetContainer.environment === env ? 'bg-blue-600 text-white' : 'bg-slate-700 text-slate-200'"
+                                        class="min-h-[44px] rounded text-sm uppercase" x-text="env || 'Clear'"></button>
+                            </template>
+                        </div>
+                    </div>
+                    <button @click="sheetDo(() => openRetagModal(sheetContainer))" class="w-full text-left min-h-[48px] px-2 text-slate-100">🏷 Retag (redeploy on another tag)</button>
+                    <button @click="sheetDo(() => openReconfigureModal(sheetContainer))" class="w-full text-left min-h-[48px] px-2 text-slate-100">⚙️ Reconfigure</button>
+                    <button @click="sheetDo(() => rollbackContainer(sheetContainer.name))" :disabled="!sheetContainer.rollback_available"
+                            class="w-full text-left min-h-[48px] px-2 text-slate-100 disabled:text-slate-500">
+                        ↩ Rollback image
+                        <span x-show="!sheetContainer.rollback_available" class="block text-xs text-slate-500">No previous version to roll back to</span>
+                    </button>
+                    <button @click="sheetDo(() => showDeleteConfirmation(sheetContainer.name, sheetContainer.name))" class="w-full text-left min-h-[48px] px-2 text-red-400 font-medium">🗑 Delete</button>
+                </div>
+            </template>
+        </div>
+    </div>
+
     <!-- Main Content -->
     <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <!-- Header with Hardware Stats -->
-        <div class="flex flex-col md:flex-row justify-between items-start md:items-center mb-8 space-y-4 md:space-y-0">
-            <div>
+        <div class="flex flex-col md:flex-row justify-between items-start md:items-center mb-4 lg:mb-8 space-y-4 md:space-y-0">
+            <div class="hidden lg:block">
                 <h2 class="text-3xl font-bold text-white">Containers</h2>
                 <p class="text-slate-400 mt-1">Manage your Docker containers</p>
             </div>
-            <div class="flex items-center space-x-4">
+            <div class="flex items-center space-x-4 w-full lg:w-auto">
                 <!-- Hardware Limits Display -->
                 <div class="bg-slate-800 px-4 py-2 rounded-lg border border-slate-700">
                     <div class="text-sm text-slate-400">Containers</div>
@@ -914,15 +996,42 @@
                 <!-- Create Button -->
                 <button @click="openCreateModal()"
                         :disabled="containers.length >= (hardwareProfile.max_containers || 999)"
-                        class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md transition disabled:opacity-50 disabled:cursor-not-allowed"
+                        class="flex-1 lg:flex-none min-h-[48px] lg:min-h-0 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md transition disabled:opacity-50 disabled:cursor-not-allowed"
                         :title="containers.length >= (hardwareProfile.max_containers || 999) ? 'Hardware limit reached' : 'Create new container'">
                     <span class="mr-2">+</span> Create Container
                 </button>
             </div>
         </div>
 
-        <!-- Filters -->
-        <div class="bg-slate-800 rounded-lg border border-slate-700 p-4 mb-6">
+        <!-- Phone: quick status chips, search and a Filters sheet (desktop uses the panel below) -->
+        <div class="lg:hidden mb-4 space-y-3">
+            <div class="flex flex-wrap gap-2" role="group" aria-label="Quick filters">
+                <template x-for="chip in quickChips" :key="chip.key">
+                    <button type="button" @click="setQuickFilter(chip.key)" :aria-pressed="quickActive(chip.key)"
+                            x-show="chip.key !== 'updates' || chip.count > 0"
+                            :class="quickActive(chip.key) ? 'bg-blue-600 border-blue-500 text-white' : 'bg-slate-800 border-slate-600 text-slate-300'"
+                            class="min-h-[44px] px-4 rounded-full border text-sm font-medium">
+                        <span x-text="chip.label"></span> <span class="font-semibold" x-text="chip.count"></span>
+                    </button>
+                </template>
+            </div>
+            <div class="flex gap-2">
+                <input type="search" aria-label="Search containers" x-model="filters.search" @input="applyFilters()"
+                       placeholder="Search name or image..."
+                       class="flex-1 min-w-0 min-h-[44px] px-3 bg-slate-800 border border-slate-600 rounded text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                <button type="button" @click="filtersSheet = true"
+                        class="min-h-[44px] px-4 bg-slate-700 hover:bg-slate-600 text-white rounded text-sm font-medium whitespace-nowrap">
+                    Filters<span x-show="activeFilterCount > 0" class="ml-1 px-2 py-0.5 rounded-full bg-blue-600 text-xs" x-text="activeFilterCount"></span>
+                </button>
+            </div>
+            <p class="text-xs text-slate-400">
+                Showing <span class="text-blue-400 font-semibold" x-text="filteredContainers.length"></span>
+                of <span x-text="containers.length"></span> containers
+            </p>
+        </div>
+
+        <!-- Filters (desktop) -->
+        <div class="hidden lg:block bg-slate-800 rounded-lg border border-slate-700 p-4 mb-6">
             <div class="flex items-center justify-between mb-3">
                 <div class="flex items-center gap-4">
                     <h3 class="text-lg font-semibold text-white">Filters</h3>
@@ -1035,7 +1144,7 @@
 
         <!-- Bulk Actions Toolbar -->
         <div x-show="selectedContainers.length > 0 && !loading"
-             class="bg-blue-900 border border-blue-700 rounded-lg p-4 mb-4 flex items-center justify-between">
+             class="bg-blue-900 border border-blue-700 rounded-lg p-4 mb-4 hidden lg:flex items-center justify-between">
             <div class="flex items-center space-x-4">
                 <span class="text-white font-medium">
                     <span x-text="selectedContainers.length"></span> container(s) selected
@@ -1068,22 +1177,22 @@
         <!-- Containers Grid -->
         <div x-show="!loading && filteredContainers.length > 0" class="space-y-4">
             <template x-for="container in filteredContainers" :key="container.container_id">
-                <div class="bg-slate-800 rounded-lg border border-slate-700 p-6 hover:border-slate-600 transition"
+                <div class="bg-slate-800 rounded-lg border border-slate-700 p-4 lg:p-6 hover:border-slate-600 transition"
                      :class="{'ring-2 ring-blue-500': selectedContainers.includes(container.name)}">
                     <div class="flex justify-between items-start mb-4">
                         <!-- Selection Checkbox -->
-                        <div class="flex items-start space-x-3 flex-1">
+                        <div class="flex items-start lg:space-x-3 flex-1">
                             <input type="checkbox"
                                    :checked="selectedContainers.includes(container.name)"
                                    @change="toggleSelect(container.name)"
                                    :disabled="container.managed === false"
-                                   class="mt-1 w-5 h-5 rounded border-slate-600 bg-slate-700 text-blue-600 focus:ring-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                                   class="mt-1 w-5 h-5 hidden lg:inline-block rounded border-slate-600 bg-slate-700 text-blue-600 focus:ring-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
                                    :class="container.managed === false ? 'cursor-not-allowed' : 'cursor-pointer'"
                                    :title="container.managed === false ? 'External containers cannot be selected for bulk operations' : 'Select container'">
                             <!-- Container Info -->
                             <div class="flex-1">
-                                <div class="flex items-center space-x-3">
-                                    <h3 class="text-xl font-semibold text-white" x-text="container.name">Container</h3>
+                                <div class="flex flex-wrap items-center gap-2 lg:gap-3">
+                                    <h3 class="text-lg lg:text-xl font-semibold text-white break-words min-w-0" x-text="container.name">Container</h3>
                                 <span :class="{
                                     'bg-green-900 text-green-300': container.state === 'running',
                                     'bg-red-900 text-red-300': container.state === 'exited',
@@ -1108,8 +1217,8 @@
                                     MANAGED
                                 </span>
                             </div>
-                                <div class="flex items-center gap-2 mt-1">
-                                    <p class="text-slate-400 font-mono text-sm" x-text="container.image_name"></p>
+                                <div class="flex flex-wrap items-center gap-2 mt-1">
+                                    <p class="text-slate-400 font-mono text-sm break-all" x-text="container.image_name"></p>
                                     <span x-show="hasUpdate(container)"
                                           :title="container.image_outdated ? 'The tag now points at a newer image that is already on this host. Update recreates this container on it.' : 'The registry has a newer image for this tag.'"
                                           class="px-2 py-0.5 bg-yellow-900 text-yellow-300 rounded text-xs font-medium"
@@ -1125,7 +1234,36 @@
                     
                     <!-- Container Actions -->
                     <!-- FEATURE-005: Only show actions for managed containers -->
-                    <div class="flex flex-wrap gap-2" x-show="container.managed !== false">
+                    <!-- Phone: the few actions you reach for, the rest in the More sheet -->
+                    <div class="lg:hidden" x-show="container.managed !== false">
+                        <div class="flex gap-2">
+                            <button x-show="container.state !== 'running'" @click="performAction(container.name, 'start')"
+                                    :disabled="actionLoading[container.name]"
+                                    class="flex-1 min-h-[48px] bg-green-600 hover:bg-green-700 disabled:bg-green-400 text-white rounded-md font-medium">
+                                <span x-show="!actionLoading[container.name]">▶ Start</span><span x-show="actionLoading[container.name]">⏳</span>
+                            </button>
+                            <button x-show="container.state === 'running'" @click="performAction(container.name, 'stop')"
+                                    :disabled="actionLoading[container.name]"
+                                    class="flex-1 min-h-[48px] bg-yellow-600 hover:bg-yellow-700 disabled:bg-yellow-400 text-white rounded-md font-medium">
+                                <span x-show="!actionLoading[container.name]">⏸ Stop</span><span x-show="actionLoading[container.name]">⏳</span>
+                            </button>
+                            <button x-show="container.state === 'running'" @click="performAction(container.name, 'restart')"
+                                    :disabled="actionLoading[container.name]"
+                                    class="flex-1 min-h-[48px] bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white rounded-md font-medium">
+                                <span x-show="!actionLoading[container.name]">🔄 Restart</span><span x-show="actionLoading[container.name]">⏳</span>
+                            </button>
+                            <button @click="openActionSheet(container)" :aria-label="'More actions for ' + container.name"
+                                    class="min-w-[48px] min-h-[48px] bg-slate-700 hover:bg-slate-600 text-white rounded-md text-xl font-bold">⋯</button>
+                        </div>
+                        <button x-show="hasUpdate(container)" @click="updateContainer(container.name)"
+                                :disabled="actionLoading[container.name]"
+                                class="mt-2 w-full min-h-[48px] bg-purple-600 hover:bg-purple-700 disabled:bg-purple-400 text-white rounded-md font-medium">
+                            <span x-show="!actionLoading[container.name]" x-text="container.image_outdated ? '⬆ Recreate on the newer image' : '⬆ Update to the latest image'"></span>
+                            <span x-show="actionLoading[container.name]">⏳ Updating...</span>
+                        </button>
+                    </div>
+
+                    <div class="hidden lg:flex flex-wrap gap-2" x-show="container.managed !== false">
                         <!-- Start Button -->
                         <button x-show="container.state !== 'running'"
                                 @click="performAction(container.name, 'start')"
@@ -1249,14 +1387,14 @@
                     </div>
 
                     <!-- FEAT-012: Import button for external containers -->
-                    <div x-show="container.managed === false" class="mt-4 p-3 bg-orange-900/20 border border-orange-700 rounded text-sm text-orange-300 flex items-center justify-between">
+                    <div x-show="container.managed === false" class="mt-4 p-3 bg-orange-900/20 border border-orange-700 rounded text-sm text-orange-300 flex flex-wrap gap-2 items-center justify-between">
                         <span>ℹ️ External container — not managed by DockerMate.</span>
                         <!-- Hide import button for DockerMate platform container -->
                         <button x-show="container.name !== 'dockermate'"
                                 @click="importContainer(container)"
                                 :disabled="actionLoading[container.name]"
                                 title="Import this container into DockerMate (metadata only)"
-                                class="ml-3 px-3 py-1 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-not-allowed text-white rounded text-sm font-medium whitespace-nowrap transition">
+                                class="lg:ml-3 px-3 py-1 min-h-[44px] lg:min-h-0 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 disabled:cursor-not-allowed text-white rounded text-sm font-medium whitespace-nowrap transition">
                             <span x-show="!actionLoading[container.name]">⬇ Import</span>
                             <span x-show="actionLoading[container.name]">⏳</span>
                         </button>
@@ -1327,7 +1465,42 @@ function containersComponent() {
             status: 'all',
             environment: 'all',
             image: 'all',
-            managedStatus: 'all'  // UI-008: all / managed / external
+            managedStatus: 'all',  // UI-008: all / managed / external
+            updatesOnly: false     // phone "Updates" chip: only containers with a newer image
+        },
+
+        // Phone sheets
+        filtersSheet: false,
+        actionSheet: { show: false, name: '' },
+        get sheetContainer() { return this.containers.find(c => c.name === this.actionSheet.name) || null; },
+        openActionSheet(container) { this.actionSheet = { show: true, name: container.name }; },
+        sheetDo(fn) { this.actionSheet.show = false; fn(); },
+
+        get activeFilterCount() {
+            const f = this.filters;
+            return [f.status, f.environment, f.image, f.managedStatus].filter(v => v !== 'all').length;
+        },
+        get quickChips() {
+            const list = this.containers;
+            return [
+                { key: 'all', label: 'All', count: list.length },
+                { key: 'running', label: 'Running', count: list.filter(c => c.state === 'running').length },
+                { key: 'stopped', label: 'Stopped', count: list.filter(c => c.state === 'exited').length },
+                { key: 'updates', label: 'Updates', count: list.filter(c => this.hasUpdate(c)).length },
+            ];
+        },
+        quickActive(key) {
+            const f = this.filters;
+            if (key === 'updates') return f.updatesOnly;
+            if (f.updatesOnly) return false;
+            if (key === 'running') return f.status === 'running';
+            if (key === 'stopped') return f.status === 'exited';
+            return f.status === 'all';
+        },
+        setQuickFilter(key) {
+            this.filters.updatesOnly = key === 'updates';
+            this.filters.status = key === 'running' ? 'running' : key === 'stopped' ? 'exited' : 'all';
+            this.applyFilters();
         },
 
         // Sprint 3: map of "repository:tag" -> update_available (from images API)
@@ -1604,7 +1777,9 @@ function containersComponent() {
                     managedMatch = container.managed === false;
                 }
 
-                return searchMatch && statusMatch && envMatch && imageMatch && managedMatch;
+                const updateMatch = !this.filters.updatesOnly || this.hasUpdate(container);
+
+                return searchMatch && statusMatch && envMatch && imageMatch && managedMatch && updateMatch;
             };
 
             // Calculate what should be visible
@@ -1644,7 +1819,8 @@ function containersComponent() {
                 status: 'all',
                 environment: 'all',
                 image: 'all',
-                managedStatus: 'all'
+                managedStatus: 'all',
+                updatesOnly: false
             };
             this.applyFilters();
         },
@@ -1668,6 +1844,7 @@ function containersComponent() {
             if (this.filters.environment !== 'all') params.set('env', this.filters.environment);
             if (this.filters.image !== 'all') params.set('image', this.filters.image);
             if (this.filters.managedStatus !== 'all') params.set('managed', this.filters.managedStatus);
+            if (this.filters.updatesOnly) params.set('updates', '1');
 
             const newURL = params.toString() ? `?${params.toString()}` : globalThis.location.pathname;
             globalThis.history.replaceState({}, '', newURL);
@@ -1684,6 +1861,7 @@ function containersComponent() {
             this.filters.environment = params.get('env') || 'all';
             this.filters.image = params.get('image') || 'all';
             this.filters.managedStatus = params.get('managed') || 'all';
+            this.filters.updatesOnly = params.get('updates') === '1';
         },
         
         /**

@@ -237,7 +237,13 @@
                 max-height: 90dvh; overflow-y: auto; overscroll-behavior: contain;
                 border-radius: 1rem 1rem 0 0 !important;
             }
-            .fixed.inset-0.items-center.justify-center > div:not(.absolute) button { min-height: 44px; }
+            .fixed.inset-0.items-center.justify-center > div:not(.absolute) button,
+            .fixed.inset-0.items-center.justify-center > div:not(.absolute) select,
+            .fixed.inset-0.items-center.justify-center > div:not(.absolute) input:not([type=checkbox]):not([type=radio]):not([type=range]) { min-height: 44px; }
+            /* Big task views (details, logs, forms) go full screen on phones */
+            .fixed.inset-0.items-center.justify-center > div.sheet-full:not(.absolute) {
+                height: 100dvh; max-height: 100dvh !important; border-radius: 0 !important;
+            }
         }
 
         /* Tab bar shell (below lg = 1024px): bottom toasts must clear the tab bar and the command strip */

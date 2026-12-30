@@ -23,10 +23,10 @@
 
     <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         <!-- Page Header -->
-        <div class="flex justify-between items-center mb-6">
-            <h1 class="text-3xl font-bold text-slate-100">Docker Compose Stacks</h1>
+        <div class="flex flex-col lg:flex-row lg:justify-between lg:items-center gap-3 mb-6">
+            <h1 class="hidden lg:block text-3xl font-bold text-slate-100">Docker Compose Stacks</h1>
             <button @click="showCreateModal()"
-                    class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md transition font-medium">
+                    class="w-full lg:w-auto min-h-[48px] lg:min-h-0 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-md transition font-medium">
                 📄 Create / Import Stack
             </button>
         </div>
@@ -35,7 +35,7 @@
         <div x-show="report.show" x-cloak class="mb-6 p-4 bg-yellow-900/20 border border-yellow-700 rounded-lg" role="status">
             <div class="flex justify-between items-start">
                 <p class="text-yellow-200 font-medium">Stack '<span x-text="report.name"></span>' saved. Review before you deploy it:</p>
-                <button @click="report.show = false" class="text-slate-400 hover:text-white text-sm" aria-label="Dismiss">✕</button>
+                <button @click="report.show = false" class="min-w-[44px] min-h-[44px] -mt-3 -mr-3 text-slate-400 hover:text-white text-sm" aria-label="Dismiss">✕</button>
             </div>
             <ul class="mt-2 space-y-1 text-sm text-yellow-100 list-disc list-inside">
                 <template x-for="(w, i) in report.warnings" :key="i"><li x-text="w"></li></template>
@@ -43,16 +43,16 @@
         </div>
 
         <!-- Stats Row -->
-        <div class="grid grid-cols-3 gap-4 mb-6">
-            <div class="bg-slate-800 rounded-lg p-4">
+        <div class="grid grid-cols-3 gap-2 lg:gap-4 mb-6">
+            <div class="bg-slate-800 rounded-lg p-3 lg:p-4">
                 <div class="text-slate-400 text-sm">Total Stacks</div>
                 <div class="text-2xl font-bold text-slate-100" x-text="stacks.length"></div>
             </div>
-            <div class="bg-slate-800 rounded-lg p-4">
+            <div class="bg-slate-800 rounded-lg p-3 lg:p-4">
                 <div class="text-slate-400 text-sm">Running</div>
                 <div class="text-2xl font-bold text-green-400" x-text="runningCount"></div>
             </div>
-            <div class="bg-slate-800 rounded-lg p-4">
+            <div class="bg-slate-800 rounded-lg p-3 lg:p-4">
                 <div class="text-slate-400 text-sm">Total Services</div>
                 <div class="text-2xl font-bold text-slate-100" x-text="totalServices"></div>
             </div>
@@ -107,32 +107,32 @@
                     </div>
 
                     <!-- Action Buttons -->
-                    <div class="flex gap-2 flex-wrap">
+                    <div class="grid grid-cols-3 gap-2 lg:flex lg:flex-wrap">
                         <button x-show="stack.status === 'stopped' || stack.status === 'failed'"
                                 @click="deployStack(stack)"
-                                class="px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded text-sm font-medium transition">
+                                class="col-span-3 lg:col-auto min-h-[48px] lg:min-h-0 px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded text-sm font-medium transition">
                             🚀 Deploy
                         </button>
                         <button x-show="stack.status === 'running'"
                                 @click="stopStack(stack)"
-                                class="px-3 py-2 bg-yellow-600 hover:bg-yellow-700 text-white rounded text-sm font-medium transition">
+                                class="col-span-3 lg:col-auto min-h-[48px] lg:min-h-0 px-3 py-2 bg-yellow-600 hover:bg-yellow-700 text-white rounded text-sm font-medium transition">
                             ⏸ Stop
                         </button>
                         <button x-show="stack.status === 'stopped' && stack.container_ids && stack.container_ids.length > 0"
                                 @click="startStack(stack)"
-                                class="px-3 py-2 bg-green-600 hover:bg-green-700 text-white rounded text-sm font-medium transition">
+                                class="col-span-3 lg:col-auto min-h-[48px] lg:min-h-0 px-3 py-2 bg-green-600 hover:bg-green-700 text-white rounded text-sm font-medium transition">
                             ▶ Start
                         </button>
                         <button @click="showEditModal(stack)"
-                                class="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-sm font-medium transition">
+                                class="min-h-[44px] lg:min-h-0 px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-sm font-medium transition">
                             ✏️ Edit
                         </button>
                         <button @click="showDetails(stack)"
-                                class="px-3 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded text-sm font-medium transition">
+                                class="min-h-[44px] lg:min-h-0 px-3 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded text-sm font-medium transition">
                             📋 Details
                         </button>
                         <button @click="showDeleteModal(stack)"
-                                class="px-3 py-2 bg-red-600 hover:bg-red-700 text-white rounded text-sm font-medium transition">
+                                class="min-h-[44px] lg:min-h-0 px-3 py-2 bg-red-600 hover:bg-red-700 text-white rounded text-sm font-medium transition">
                             🗑 Delete
                         </button>
                     </div>
@@ -151,7 +151,7 @@
             <p class="text-slate-400 text-sm mt-1 mb-4">Compose projects already running here. Adopt one to keep it as a DockerMate stack, so it survives rebuilds and migrations.</p>
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <template x-for="stack in externalStacks" :key="stack.id">
-                    <div class="bg-slate-800 rounded-lg p-4 border border-orange-700/60 flex items-center justify-between">
+                    <div class="bg-slate-800 rounded-lg p-4 border border-orange-700/60 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
                         <div>
                             <div class="text-white font-semibold" x-text="stack.name"></div>
                             <div class="text-slate-400 text-sm">
@@ -160,7 +160,7 @@
                             </div>
                         </div>
                         <button @click="adoptStack(stack)"
-                                class="px-3 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded text-sm font-medium transition">
+                                class="w-full lg:w-auto min-h-[44px] lg:min-h-0 px-3 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded text-sm font-medium transition">
                             Adopt
                         </button>
                     </div>
@@ -173,7 +173,7 @@
     <div x-show="createModal.show" x-cloak
          class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-40 p-4"
          @click.self="createModal.show = false">
-        <div class="bg-slate-800 rounded-lg p-6 max-w-3xl w-full border border-slate-700 max-h-[90vh] overflow-y-auto">
+        <div class="sheet-full bg-slate-800 rounded-lg p-6 max-w-3xl w-full border border-slate-700 max-h-[90vh] overflow-y-auto">
             <h3 class="text-xl font-bold text-white mb-4">Create or Import Stack</h3>
 
             <div x-show="createModal.notes.length" class="mb-4 p-3 bg-yellow-900/20 border border-yellow-700 rounded text-sm text-yellow-100">
@@ -307,7 +307,7 @@ services:
     <div x-show="editModal.show" x-cloak
          class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-40 p-4"
          @click.self="editModal.show = false">
-        <div class="bg-slate-800 rounded-lg p-6 max-w-3xl w-full border border-slate-700 max-h-[90vh] overflow-y-auto">
+        <div class="sheet-full bg-slate-800 rounded-lg p-6 max-w-3xl w-full border border-slate-700 max-h-[90vh] overflow-y-auto">
             <h3 class="text-xl font-bold text-white mb-4">Edit Stack: <span x-text="editModal.stack?.name"></span></h3>
 
             <div class="space-y-4">
@@ -412,7 +412,7 @@ services:
     <div x-show="detailsModal.show" x-cloak
          class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-40 overflow-y-auto"
          @click.self="detailsModal.show = false">
-        <div class="bg-slate-800 rounded-lg p-6 max-w-4xl w-full mx-4 my-8 border border-slate-700 max-h-[90vh] overflow-y-auto">
+        <div class="sheet-full bg-slate-800 rounded-lg p-6 max-w-4xl w-full mx-4 my-8 border border-slate-700 max-h-[90vh] overflow-y-auto">
             <h3 class="text-xl font-bold text-white mb-4">Stack Details: <span x-text="detailsModal.stack?.name"></span></h3>
 
             <!-- Service Details -->

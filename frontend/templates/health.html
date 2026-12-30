@@ -6,16 +6,16 @@
     {% include 'components/navbar.html' %}
 
     <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        <div class="mb-6">
+        <div class="hidden lg:block mb-6">
             <h2 class="text-3xl font-bold text-white">Health & Monitoring</h2>
         </div>
 
         <!-- Loading -->
         <div x-show="loading" class="text-center py-16 text-slate-400">Loading…</div>
 
-        <div x-show="!loading">
+        <div x-show="!loading" class="flex flex-col lg:block">
             <!-- Stats row -->
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6 order-1">
                 <!-- Overall status -->
                 <div class="bg-slate-800 rounded-lg border border-slate-700 p-4">
                     <p class="text-slate-400 text-sm">Overall Status</p>
@@ -43,7 +43,7 @@
             </div>
 
             <!-- Resource Usage Graphs (Sprint 5 Tasks 5-7) -->
-            <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-6">
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-6 order-3">
                 <!-- CPU Usage Graph -->
                 <div class="bg-slate-800 rounded-lg border border-slate-700 p-4">
                     <div class="flex justify-between items-center mb-3">
@@ -79,9 +79,27 @@
             </div>
 
             <!-- Container Resource Usage Table (Sprint 5 Tasks 5-7) -->
-            <div class="bg-slate-800 rounded-lg border border-slate-700 p-6 mb-6" x-show="containerMetrics.length > 0">
+            <div class="bg-slate-800 rounded-lg border border-slate-700 p-4 lg:p-6 mb-6 order-4" x-show="containerMetrics.length > 0">
                 <h3 class="text-white font-semibold mb-4">Container Resource Usage</h3>
-                <div class="overflow-x-auto">
+                <!-- Phone: one card per container instead of a 5-column table -->
+                <div class="lg:hidden space-y-3">
+                    <template x-for="container in containerMetrics" :key="container.id">
+                        <div class="bg-slate-900 rounded-lg p-3">
+                            <div class="flex items-center justify-between gap-2">
+                                <a :href="'/containers#' + container.id" class="text-blue-400 font-medium break-all min-h-[44px] flex items-center" x-text="container.name"></a>
+                                <span class="px-2 py-0.5 rounded text-xs whitespace-nowrap"
+                                      :class="container.state === 'running' ? 'bg-green-900 text-green-300' : 'bg-slate-700 text-slate-400'"
+                                      x-text="container.state"></span>
+                            </div>
+                            <dl class="mt-1 grid grid-cols-3 gap-2 text-sm">
+                                <div><dt class="text-xs text-slate-500">CPU</dt><dd :class="getCPUColor(container.cpu_percent)" x-text="formatPercent(container.cpu_percent)"></dd></div>
+                                <div><dt class="text-xs text-slate-500">Memory</dt><dd class="text-slate-300" x-text="formatMemory(container)"></dd></div>
+                                <div><dt class="text-xs text-slate-500">Health</dt><dd :class="getHealthColor(container.health)" x-text="container.health || 'none'"></dd></div>
+                            </dl>
+                        </div>
+                    </template>
+                </div>
+                <div class="hidden lg:block overflow-x-auto">
                     <table class="w-full text-sm">
                         <thead class="text-slate-400 border-b border-slate-700">
                             <tr>
@@ -120,7 +138,7 @@
             </div>
 
             <!-- Per-domain health check cards -->
-            <div class="space-y-4">
+            <div class="space-y-4 order-2 mb-6 lg:mb-0">
                 <template x-for="domain in domains" :key="domain.key">
                     <div class="bg-slate-800 rounded-lg border border-slate-700 p-5">
                         <!-- Header -->
@@ -142,10 +160,10 @@
                                     <div>
                                         <p class="text-sm text-slate-300" x-text="w.message"></p>
                                         <!-- Actionable link to relevant page -->
-                                        <a x-show="w.domain === 'containers'"  href="/containers" class="text-xs text-blue-400 hover:underline">→ View Containers</a>
-                                        <a x-show="w.domain === 'images'"      href="/images"     class="text-xs text-blue-400 hover:underline">→ View Images</a>
-                                        <a x-show="w.domain === 'networks'"    href="/networks"   class="text-xs text-blue-400 hover:underline">→ View Networks</a>
-                                        <a x-show="w.domain === 'volumes'"     href="/volumes"    class="text-xs text-blue-400 hover:underline">→ View Volumes</a>
+                                        <a x-show="w.domain === 'containers'"  href="/containers" class="inline-flex items-center min-h-[44px] lg:min-h-0 text-xs text-blue-400 hover:underline">→ View Containers</a>
+                                        <a x-show="w.domain === 'images'"      href="/images"     class="inline-flex items-center min-h-[44px] lg:min-h-0 text-xs text-blue-400 hover:underline">→ View Images</a>
+                                        <a x-show="w.domain === 'networks'"    href="/networks"   class="inline-flex items-center min-h-[44px] lg:min-h-0 text-xs text-blue-400 hover:underline">→ View Networks</a>
+                                        <a x-show="w.domain === 'volumes'"     href="/volumes"    class="inline-flex items-center min-h-[44px] lg:min-h-0 text-xs text-blue-400 hover:underline">→ View Volumes</a>
                                     </div>
                                 </div>
                             </template>
