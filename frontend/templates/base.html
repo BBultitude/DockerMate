@@ -2,7 +2,7 @@
 <html lang="en" class="dark">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>{% block title %}DockerMate{% endblock %}</title>
 
@@ -223,33 +223,56 @@
             background-color: var(--bg-primary);
             color: var(--text-primary);
         }
+
+        /* Phone shell. Sheets and 16px inputs below md (768px); the tab bar shell below lg (1024px). Desktop is untouched. */
+        @media (max-width: 767px) {
+            /* 16px stops iOS zooming into a field on focus */
+            input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]),
+            select, textarea { font-size: 16px !important; }
+
+            /* Every modal becomes a bottom sheet: full width, scrolls inside, never taller than the screen */
+            .fixed.inset-0.items-center.justify-center { align-items: flex-end !important; padding: 0 !important; }
+            .fixed.inset-0.items-center.justify-center > div:not(.absolute) {
+                width: 100% !important; max-width: 100% !important; margin: 0 !important;
+                max-height: 90dvh; overflow-y: auto; overscroll-behavior: contain;
+                border-radius: 1rem 1rem 0 0 !important;
+            }
+            .fixed.inset-0.items-center.justify-center > div:not(.absolute) button { min-height: 44px; }
+        }
+
+        /* Tab bar shell (below lg = 1024px): bottom toasts must clear the tab bar and the command strip */
+        @media (max-width: 1023px) {
+            .fixed.bottom-4.right-4, .fixed.bottom-6.right-6 {
+                bottom: calc(8rem + env(safe-area-inset-bottom)) !important;
+            }
+        }
     </style>
     
     {% block extra_head %}{% endblock %}
 </head>
-<body class="bg-slate-900 text-slate-100 min-h-screen pb-14">
+<body class="bg-slate-900 text-slate-100 min-h-screen pb-[calc(8rem+env(safe-area-inset-bottom))] lg:pb-14">
     {% block content %}{% endblock %}
 
     <!-- Command strip: the docker commands equivalent to what you just did -->
     <div x-data x-cloak x-show="$store.cli.log.length > 0"
-         class="fixed bottom-0 inset-x-0 z-40 bg-slate-800 border-t border-slate-700 shadow-lg">
+         class="fixed bottom-[calc(3.5rem+env(safe-area-inset-bottom))] lg:bottom-0 inset-x-0 z-40 bg-slate-800 border-t border-slate-700 shadow-lg">
         <div class="max-w-7xl mx-auto px-4 py-2 flex items-center gap-3 text-sm">
-            <button @click="$store.cli.open = !$store.cli.open" class="text-slate-300 hover:text-white font-medium whitespace-nowrap">
+            <button @click="$store.cli.open = !$store.cli.open" :aria-expanded="$store.cli.open" class="text-slate-300 hover:text-white font-medium whitespace-nowrap min-h-[44px] lg:min-h-0">
                 <span x-text="$store.cli.open ? '▼' : '▲'"></span> 💻 Commands
                 <span class="text-slate-500" x-text="'(' + $store.cli.log.length + ')'"></span>
             </button>
             <code x-show="!$store.cli.open" class="flex-1 truncate text-green-400 font-mono"
                   x-text="$store.cli.log[0] ? $store.cli.log[0].commands[0].replace(/ \\\n\s*/g, ' ').split('\n')[0] : ''"></code>
             <div class="flex-1" x-show="$store.cli.open"></div>
-            <div class="flex items-center gap-1" role="group" aria-label="Command detail">
+            <div :class="$store.cli.open ? 'flex' : 'hidden lg:flex'" class="items-center gap-1" role="group" aria-label="Command detail">
                 <template x-for="m in ['short', 'full', 'script']" :key="m">
                     <button @click="$store.cli.setMode(m)"
                             :class="$store.cli.mode === m ? 'bg-blue-600 text-white' : 'bg-slate-700 text-slate-300 hover:bg-slate-600'"
-                            class="px-2 py-1 rounded text-xs capitalize" x-text="m"></button>
+                            class="px-3 py-2 lg:px-2 lg:py-1 min-h-[44px] lg:min-h-0 rounded text-xs capitalize" x-text="m"></button>
                 </template>
             </div>
             <button x-show="$store.cli.open" @click="$store.cli.log = []; $store.cli.open = false"
-                    class="text-slate-400 hover:text-white text-xs">Clear</button>
+                    class="text-slate-400 hover:text-white text-xs min-h-[44px] lg:min-h-0 px-2">Clear</button>
         </div>
         <div x-show="$store.cli.open" class="max-w-7xl mx-auto px-4 pb-3 max-h-64 overflow-y-auto space-y-3">
             <template x-for="entry in $store.cli.log" :key="entry.id">
@@ -283,9 +306,9 @@
                        class="w-full px-3 py-2 bg-slate-700 border border-slate-600 rounded text-white">
             </div>
             <div class="mt-5 flex justify-end gap-3">
-                <button @click="$store.cli.answer(false)" class="px-4 py-2 rounded bg-slate-700 hover:bg-slate-600 text-slate-200">Cancel</button>
+                <button @click="$store.cli.answer(false)" class="px-4 py-2 min-h-[44px] lg:min-h-0 rounded bg-slate-700 hover:bg-slate-600 text-slate-200">Cancel</button>
                 <button @click="$store.cli.answer(true)" :disabled="!$store.cli.canConfirm"
-                        class="px-4 py-2 rounded bg-red-600 hover:bg-red-500 text-white disabled:opacity-40 disabled:cursor-not-allowed">Run it</button>
+                        class="px-4 py-2 min-h-[44px] lg:min-h-0 rounded bg-red-600 hover:bg-red-500 text-white disabled:opacity-40 disabled:cursor-not-allowed">Run it</button>
             </div>
         </div>
     </div>

@@ -30,6 +30,12 @@ healthcheck:
 
 ### UI and accessibility
 
+#### UI-014: Phone UI (in progress, phased)
+**Priority:** Medium | **Where:** `frontend/templates/*`, spec in `DESIGN.md`
+Phase 0 (done): shared shell. Below 1024 px a top bar (page title, health dot) and bottom tab bar (Home, Containers, Stacks, Images, More) replace the 1241 px wide navbar; below 768 px every modal is a bottom sheet; 16 px inputs; command strip and bottom toasts sit above the tab bar. Desktop is unchanged.
+Phase 1 (next): Containers (filters sheet, one primary Start/Stop plus a "..." sheet, full-screen Details and Logs), Dashboard, Stacks, Health. Phase 2: Images, Volumes, Networks, Converter, Settings, Login/Setup.
+Known still wide on phones until their phase: Networks (566 px) and Images with long names; most card buttons are still under 44 px.
+
 #### UI-012: Modals have no dialog semantics, Escape or focus handling
 **Priority:** Medium | **Where:** all modals in `frontend/templates/*.html` (the CLI confirm dialog in `base.html` is the only one that is correct)
 No `role="dialog"` / `aria-modal`, Escape does not close them, focus stays on the opener, and Tab can reach the page behind. Found in the Dec 2026 design review.

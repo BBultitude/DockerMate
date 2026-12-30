@@ -7,11 +7,30 @@
     Features:
     - Active link highlighting based on current route
     - Centralized logout logic with error handling
-    - Responsive design with Tailwind CSS
+    - Desktop (lg and up): the original single row of links
+    - Phone (below lg): slim top bar (page title, health dot) + bottom tab bar + "More" sheet
     - Single source of truth for navigation structure
 #}
-<div x-data="navbar()" class="bg-gray-800 text-white shadow-lg">
-    <nav class="container mx-auto px-4 py-3">
+{% set page_titles = {'/dashboard': 'Dashboard', '/containers': 'Containers', '/images': 'Images', '/networks': 'Networks',
+                      '/volumes': 'Volumes', '/stacks': 'Stacks', '/converter': 'Converter', '/health': 'Health', '/settings': 'Settings'} %}
+{% set more_paths = ['/networks', '/volumes', '/health', '/converter', '/settings'] %}
+{# On phones the wrapper is display:contents so the top bar can stick to the page, not to this wrapper #}
+<div x-data="navbar()" class="contents lg:block lg:bg-gray-800 lg:shadow-lg text-white">
+    {# ===== Phone: top bar ===== #}
+    <header class="lg:hidden sticky top-0 z-30 bg-gray-800 border-b border-gray-700 pt-[env(safe-area-inset-top)]">
+        <div class="flex items-center justify-between px-4 h-12">
+            <div class="flex items-center gap-2 min-w-0">
+                <span class="text-xl" aria-hidden="true">🐳</span>
+                <span class="font-semibold truncate">{{ page_titles.get(request.path, 'DockerMate') }}</span>
+            </div>
+            <a href="/health" class="flex items-center justify-center w-11 h-11 -mr-3" :aria-label="'System health: ' + healthLabel">
+                <span class="block w-3 h-3 rounded-full" :class="healthDot"></span>
+            </a>
+        </div>
+    </header>
+
+    {# ===== Desktop: the original navigation row ===== #}
+    <nav class="hidden lg:block container mx-auto px-4 py-3" aria-label="Main">
         <div class="flex justify-between items-center">
             {# Brand/Logo #}
             <div class="flex items-center space-x-2">
@@ -20,41 +39,41 @@
             </div>
             
             {# Navigation Links #}
-            <div class="flex items-center space-x-6">
+            <div class="flex items-center space-x-1 xl:space-x-6">
                 <a href="/dashboard" 
-                   class="px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/dashboard' else 'hover:bg-gray-700' }}">
+                   class="px-2 xl:px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/dashboard' else 'hover:bg-gray-700' }}">
                     Dashboard
                 </a>
                 <a href="/containers" 
-                   class="px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/containers' else 'hover:bg-gray-700' }}">
+                   class="px-2 xl:px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/containers' else 'hover:bg-gray-700' }}">
                     Containers
                 </a>
                 <a href="/images" 
-                   class="px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/images' else 'hover:bg-gray-700' }}">
+                   class="px-2 xl:px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/images' else 'hover:bg-gray-700' }}">
                     Images
                 </a>
                 <a href="/networks"
-                   class="px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/networks' else 'hover:bg-gray-700' }}">
+                   class="px-2 xl:px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/networks' else 'hover:bg-gray-700' }}">
                     Networks
                 </a>
                 <a href="/volumes"
-                   class="px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/volumes' else 'hover:bg-gray-700' }}">
+                   class="px-2 xl:px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/volumes' else 'hover:bg-gray-700' }}">
                     Volumes
                 </a>
                 <a href="/stacks"
-                   class="px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/stacks' else 'hover:bg-gray-700' }}">
+                   class="px-2 xl:px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/stacks' else 'hover:bg-gray-700' }}">
                     Stacks
                 </a>
                 <a href="/converter"
-                   class="px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/converter' else 'hover:bg-gray-700' }}">
+                   class="px-2 xl:px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/converter' else 'hover:bg-gray-700' }}">
                     Converter
                 </a>
                 <a href="/health"
-                   class="px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/health' else 'hover:bg-gray-700' }}">
+                   class="px-2 xl:px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/health' else 'hover:bg-gray-700' }}">
                     Health
                 </a>
                 <a href="/settings"
-                   class="px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/settings' else 'hover:bg-gray-700' }}">
+                   class="px-2 xl:px-3 py-2 rounded transition-colors {{ 'bg-blue-600 text-white' if request.path == '/settings' else 'hover:bg-gray-700' }}">
                     Settings
                 </a>
                 
@@ -68,6 +87,52 @@
             </div>
         </div>
     </nav>
+
+    {# ===== Phone: bottom tab bar ===== #}
+    <nav class="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-gray-800 border-t border-gray-700 pb-[env(safe-area-inset-bottom)]" aria-label="Main">
+        <div class="grid grid-cols-5 h-14">
+            {% macro tab(href, label, icon) %}
+            <a href="{{ href }}" {% if request.path == href %}aria-current="page"{% endif %}
+               class="flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-xs {{ 'text-blue-400 font-semibold' if request.path == href else 'text-gray-300' }}">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">{{ icon|safe }}</svg>
+                <span>{{ label }}</span>
+            </a>
+            {% endmacro %}
+            {{ tab('/dashboard', 'Home', '<path d="M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10"/>') }}
+            {{ tab('/containers', 'Containers', '<path d="M21 8l-9-5-9 5v8l9 5 9-5V8zM3 8l9 5 9-5M12 13v8"/>') }}
+            {{ tab('/stacks', 'Stacks', '<path d="M12 3l9 5-9 5-9-5 9-5zM3 13l9 5 9-5M3 17.5l9 5 9-5"/>') }}
+            {{ tab('/images', 'Images', '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M21 16l-5-5-9 9"/>') }}
+            <button type="button" x-ref="moreBtn" @click="openMore()" :aria-expanded="moreOpen" aria-haspopup="dialog"
+                    class="flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-xs {{ 'text-blue-400 font-semibold' if request.path in more_paths else 'text-gray-300' }}">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></svg>
+                <span>More</span>
+            </button>
+        </div>
+    </nav>
+
+    {# ===== Phone: "More" sheet ===== #}
+    <div x-show="moreOpen" x-cloak @keydown.escape.window="closeMore()" class="lg:hidden fixed inset-0 z-50 flex items-end bg-black/60" @click.self="closeMore()">
+        <div class="w-full bg-slate-800 rounded-t-2xl border-t border-slate-600 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]"
+             role="dialog" aria-modal="true" aria-label="More pages">
+            <div class="flex items-center justify-between mb-2">
+                <h2 class="text-lg font-semibold">More</h2>
+                <button type="button" @click="closeMore()" class="w-11 h-11 -mr-2 flex items-center justify-center text-slate-300 text-2xl" aria-label="Close">✕</button>
+            </div>
+            <ul class="divide-y divide-slate-700">
+                {% for href, label in [('/networks', 'Networks'), ('/volumes', 'Volumes'), ('/health', 'Health'), ('/converter', 'Converter'), ('/settings', 'Settings')] %}
+                <li>
+                    <a href="{{ href }}" {% if loop.first %}x-ref="moreFirst"{% endif %} {% if request.path == href %}aria-current="page"{% endif %}
+                       class="flex items-center min-h-[48px] px-2 {{ 'text-blue-400 font-semibold' if request.path == href else 'text-slate-100' }}">{{ label }}</a>
+                </li>
+                {% endfor %}
+            </ul>
+            <button type="button" @click="handleLogout()" :disabled="loading"
+                    class="mt-3 w-full min-h-[48px] rounded bg-red-600 hover:bg-red-700 disabled:bg-red-400 disabled:cursor-not-allowed font-medium">
+                <span x-show="!loading">Logout</span>
+                <span x-show="loading">Logging out...</span>
+            </button>
+        </div>
+    </div>
 </div>
 
 <script>
@@ -88,6 +153,34 @@
 function navbar() {
     return {
         loading: false,
+        moreOpen: false,
+        health: 'unknown',   // healthy | warning | unhealthy | unknown (phone top bar dot)
+
+        init() {
+            fetch('/api/system/health')
+                .then(r => r.ok ? r.json() : null)
+                .then(d => { if (d && d.status) this.health = d.status; })
+                .catch(() => {});
+        },
+
+        get healthDot() {
+            return { healthy: 'bg-green-500', warning: 'bg-amber-500', unhealthy: 'bg-red-500' }[this.health] || 'bg-gray-500';
+        },
+        get healthLabel() {
+            return { healthy: 'healthy', warning: 'warnings', unhealthy: 'unhealthy' }[this.health] || 'unknown';
+        },
+
+        openMore() {
+            this.moreOpen = true;
+            document.body.style.overflow = 'hidden';
+            this.$nextTick(() => this.$refs.moreFirst?.focus());
+        },
+        closeMore() {
+            if (!this.moreOpen) return;
+            this.moreOpen = false;
+            document.body.style.overflow = '';
+            this.$nextTick(() => this.$refs.moreBtn?.focus());
+        },
         
         /**
          * Handle user logout
